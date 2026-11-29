@@ -98,7 +98,7 @@ const AppContent: React.FC = () => {
           <Route path="/search" element={<BookSearchPage />} />
           <Route path="/authors" element={<AuthorList onBack={() => navigate('/')} />} />
           <Route path="/genres" element={<GenreList onBack={() => navigate('/')} />} />
-          <Route path="/book/:bookId" element={<BookDetailPage />} />
+          <Route path="/book/:bookId" element={<BookDetailPage onUpgrade={handleCheckout} />} />
         </Route>
         <Route path="/payment/success" element={<PaymentSuccess />} />
         
@@ -131,12 +131,12 @@ const BookSearchPage: React.FC = () => {
   );
 };
 
-const BookDetailPage: React.FC = () => {
+const BookDetailPage: React.FC<{ onUpgrade: () => void }> = ({ onUpgrade }) => {
   const { bookId } = useParams<{ bookId: string }>(); 
   const navigate = useNavigate();
   return (
     <div style={styles.pageContainer}>
-      <BookDetail bookId={bookId} onBack={() => navigate(-1)} />
+      <BookDetail bookId={bookId} onBack={() => navigate(-1)} onUpgrade={onUpgrade} />
     </div>
   );
 };
