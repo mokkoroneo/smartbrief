@@ -144,11 +144,15 @@ public class BillingService {
         return Mono.fromCallable(() -> {
             SessionCreateParams params = SessionCreateParams.builder()
                     .setCustomer(customerId)
-                    .setReturnUrl(frontendUrl + "/settings")
+                    .setReturnUrl(frontendUrl + "/")
                     .build();
 
-            return Session.create(params).getUrl();
+            return createStripePortalSession(params).getUrl();
         }).subscribeOn(Schedulers.boundedElastic());
+    }
+
+    protected Session createStripePortalSession(SessionCreateParams params) throws StripeException {
+        return Session.create(params);
     }
 
     public Mono<WebhookProcessResult> updateSubscriptionFromWebhook(
@@ -272,8 +276,7 @@ public class BillingService {
     }
 
     private BillingStatusDto mapToStatusDto(User user) {
-        boolean isPremium = User.Plan.PREMIUM.name().equals(user.getPlanType())
-                && (user.getSubscriptionExpiresAt() == null || user.getSubscriptionExpiresAt().isAfter(LocalDateTime.now()));
+        boolean isPremium = Boolean.TRUE.equals(user.getPremium());
 
         return new BillingStatusDto(
                 user.getUsername(),
