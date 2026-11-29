@@ -1,5 +1,6 @@
 package jp.smartbrief.billing.catalog.controller;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -8,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType; // ★必須
 import org.springframework.http.ResponseEntity;
@@ -26,6 +28,7 @@ import jp.smartbrief.billing.catalog.service.AISearchService;
 import jp.smartbrief.billing.identity.domain.User;
 import jp.smartbrief.billing.shared.dto.UserContext;
 
+import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -40,11 +43,59 @@ import reactor.core.publisher.Mono;
 @RequiredArgsConstructor
 public class BookController {
 
+    private static final Duration MASTER_CACHE_TTL = Duration.ofMinutes(30);
+    private static final Duration RANKING_CACHE_TTL = Duration.ofMinutes(5);
+
     private final WorkRepository workRepository;
     private final UserBookHistoryRepository historyRepository;
     private final UserFavoriteRepository favoriteRepository;
     private final BookService bookService; 
     private final AISearchService aiSearchService;
+
+    private Mono<List<String>> cachedTopAuthors;
+    private Mono<List<String>> cachedAllAuthors;
+    private Mono<List<String>> cachedGenres;
+    private Mono<List<Work>> cachedRankingWorks;
+
+    @PostConstruct
+    void initCaches() {
+        cachedTopAuthors = Mono.defer(() -> workRepository.findTopAuthors().collectList())
+                .cache(v -> MASTER_CACHE_TTL, e -> Duration.ZERO, () -> Duration.ZERO);
+        cachedAllAuthors = Mono.defer(() -> workRepository.findAllAuthors().collectList())
+                .cache(v -> MASTER_CACHE_TTL, e -> Duration.ZERO, () -> Duration.ZERO);
+        cachedGenres = Mono.defer(() -> workRepository.findAllGenreTags()
+                .collectList()
+                .map(allTagsList -> {
+                    Map<String, Long> tagCounts = allTagsList.stream()
+                            .filter(Objects::nonNull)
+                            .flatMap(str -> Arrays.stream(str.split(",")))
+                            .map(String::trim)
+                            .filter(s -> !s.isEmpty())
+                            .collect(Collectors.groupingBy(tag -> tag, Collectors.counting()));
+
+                    return tagCounts.entrySet().stream()
+                            .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
+                            .limit(40)
+                            .map(Map.Entry::getKey)
+                            .collect(Collectors.toList());
+                }))
+                .cache(v -> MASTER_CACHE_TTL, e -> Duration.ZERO, () -> Duration.ZERO);
+        cachedRankingWorks = Mono.defer(() -> historyRepository.findTopBookIds()
+                .collectList()
+                .flatMap(ids -> {
+                    if (ids.isEmpty()) {
+                        return Mono.just(List.<Work>of());
+                    }
+
+                    return workRepository.findAllByIdIn(ids)
+                            .collectList()
+                            .map(works -> {
+                                works.sort(Comparator.comparingInt(w -> ids.indexOf(w.getId())));
+                                return works;
+                            });
+                }))
+                .cache(v -> RANKING_CACHE_TTL, e -> Duration.ZERO, () -> Duration.ZERO);
+    }
 
     // =========================================================================
     // AI 検索 & トレンド
@@ -69,20 +120,10 @@ public class BookController {
     public Mono<ResponseEntity<List<BookResponse>>> getRanking(@AuthenticationPrincipal User user) {
         UserContext context = UserContext.from(user);
 
-        return historyRepository.findTopBookIds()
-                .collectList()
-                .flatMapMany(ids -> {
-                    if (ids.isEmpty()) return Flux.empty();
-                    
-                    return workRepository.findAllByIdIn(ids)
-                            .collectList()
-                            .flatMapMany(works -> {
-                                works.sort(Comparator.comparingInt(w -> ids.indexOf(w.getId())));
-                                return Flux.fromIterable(works);
-                            });
-                })
-                .map(work -> BookResponse.from(work, context.isPremium()))
-                .collectList()
+        return cachedRankingWorks
+                .map(works -> works.stream()
+                        .map(work -> BookResponse.from(work, context.isPremium()))
+                        .toList())
                 .map(ResponseEntity::ok); // ★これでチャンク送信を防止！
     }
 
@@ -171,7 +212,9 @@ public class BookController {
                                         .build();
 
                                 return favoriteRepository.save(Objects.requireNonNull(fav))
-                                        .thenReturn(ResponseEntity.ok(Map.of("isFavorite", true)));
+                                        .thenReturn(ResponseEntity.ok(Map.of("isFavorite", true)))
+                                        .onErrorResume(DataIntegrityViolationException.class,
+                                                e -> Mono.just(ResponseEntity.ok(Map.of("isFavorite", true))));
                             });
                 });
     }
@@ -264,33 +307,17 @@ if ("translation".equalsIgnoreCase(type)) {
 
     @GetMapping(value = "/authors", produces = MediaType.APPLICATION_JSON_VALUE)
     public Mono<ResponseEntity<List<String>>> getAuthors() {
-        return workRepository.findTopAuthors().collectList().map(ResponseEntity::ok);
+        return cachedTopAuthors.map(ResponseEntity::ok);
     }
 
     @GetMapping(value = "/authors/all", produces = MediaType.APPLICATION_JSON_VALUE)
     public Mono<ResponseEntity<List<String>>> getAllAuthors() {
-        return workRepository.findAllAuthors().collectList().map(ResponseEntity::ok);
+        return cachedAllAuthors.map(ResponseEntity::ok);
     }
 
     @GetMapping(value = "/genres", produces = MediaType.APPLICATION_JSON_VALUE)
     public Mono<ResponseEntity<List<String>>> getAllGenres() {
-        return workRepository.findAllGenreTags()
-                .collectList()
-                .map(allTagsList -> {
-                    Map<String, Long> tagCounts = allTagsList.stream()
-                            .filter(Objects::nonNull)
-                            .flatMap(str -> Arrays.stream(str.split(",")))
-                            .map(String::trim)
-                            .filter(s -> !s.isEmpty())
-                            .collect(Collectors.groupingBy(tag -> tag, Collectors.counting()));
-
-                    return tagCounts.entrySet().stream()
-                            .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
-                            .limit(40)
-                            .map(Map.Entry::getKey)
-                            .collect(Collectors.toList());
-                })
-                .map(ResponseEntity::ok);
+        return cachedGenres.map(ResponseEntity::ok);
     }
 
     // =========================================================================
