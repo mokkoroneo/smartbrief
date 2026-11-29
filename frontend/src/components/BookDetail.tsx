@@ -2,7 +2,6 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkBreaks from 'remark-breaks';
 import type { Root, RootContent } from 'mdast';
-import { useNavigate } from 'react-router-dom';
 import Footer from './Footer';
 import { theme } from '../theme';
 import BookReader3D from './BookReader3D';
@@ -14,6 +13,7 @@ import { useAuthStore } from '../store/authStore';
 interface BookDetailProps {
   bookId: string | undefined;
   onBack: () => void;
+  onUpgrade: () => void;
 }
 
 interface SummarySection {
@@ -128,7 +128,7 @@ const LockScreen: React.FC<{ type: 'translation' | 'limit' | 'premium'; onUpgrad
         }
       </p>
       <button style={styles.upgradeButton} onClick={onUpgrade}>
-        プレミアムプラン詳細へ
+        プレミアムプランに登録する
       </button>
     </div>
   </div>
@@ -136,8 +136,7 @@ const LockScreen: React.FC<{ type: 'translation' | 'limit' | 'premium'; onUpgrad
 
 // --- メインコンポーネント ---
 
-const BookDetail: React.FC<BookDetailProps> = ({ bookId, onBack }) => {
-  const navigate = useNavigate();
+const BookDetail: React.FC<BookDetailProps> = ({ bookId, onBack, onUpgrade }) => {
   const { showToast } = useToast();
   const { isPremium, username, logout } = useAuthStore();
   const request = useMemo(() => ({ bookId, isPremium, username }), [bookId, isPremium, username]);
@@ -146,34 +145,31 @@ const BookDetail: React.FC<BookDetailProps> = ({ bookId, onBack }) => {
   const [book, setBook] = useState<BookData | null>(null);
   const [settledRequest, setSettledRequest] = useState<typeof request | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [limitReached, setLimitReached] = useState(false);
   const [isFavorite, setIsFavorite] = useState(false);
   const [favLoading, setFavLoading] = useState(false);
   const [viewMode, setViewMode] = useState<'summary' | 'full'>('summary');
   const [show3DReader, setShow3DReader] = useState(false);
 
   // Handlers
-  const handleLimitReached = useCallback(() => {
-    if (window.confirm("無料枠の上限に達しました。\nプレミアムプラン詳細ページへ移動しますか？")) {
-      navigate('/');
-    }
-  }, [navigate]);
-
-  const handleLockedUpgrade = () => navigate('/');
-
-  const fetchData = useCallback(async <T,>(endpoint: string, method = 'GET'): Promise<T | null> => {
+  const fetchData = useCallback(async <T,>(
+    endpoint: string,
+    method = 'GET',
+    isCurrent = () => true,
+  ): Promise<T | null> => {
     const res = method === 'POST' ? await apiClient.post<T>(endpoint, {}) : await apiClient.get<T>(endpoint);
 
     if (res.ok) return res.data;
 
     if (res.status === 403) {
-      handleLimitReached();
+      if (isCurrent()) setLimitReached(true);
       return null;
     }
 
     showToast(res.message || '通信エラーが発生しました', 'error');
     if (res.status === 401) logout();
     return null;
-  }, [handleLimitReached, logout, showToast]);
+  }, [logout, showToast]);
 
   // Data Fetching
   useEffect(() => {
@@ -185,11 +181,12 @@ const BookDetail: React.FC<BookDetailProps> = ({ bookId, onBack }) => {
       setSettledRequest(null);
       setBook(null);
       setError(null);
+      setLimitReached(false);
       setShow3DReader(false);
       try {
         const [bookData, favData] = await Promise.all([
-          fetchData<BookData>(`/books/${bookId}`),
-          fetchData<FavoriteResponse>(`/books/${bookId}/favorite`)
+          fetchData<BookData>(`/books/${bookId}`, 'GET', () => isMounted),
+          fetchData<FavoriteResponse>(`/books/${bookId}/favorite`, 'GET', () => isMounted)
         ]);
 
         if (isMounted) {
@@ -218,10 +215,18 @@ const BookDetail: React.FC<BookDetailProps> = ({ bookId, onBack }) => {
 
   // --- UI Logic & Derived State ---
 
-  // ローディング・エラー判定
+  // ローディング・上限・エラー判定
   if (!bookId) return null;
   // effect の実行前も、別の認証状態で取得した本文は描画しない。
   if (settledRequest !== request) return <LoadingView />;
+  if (limitReached) {
+    return (
+      <div style={styles.errorContainer}>
+        <LockScreen type="limit" onUpgrade={onUpgrade} />
+        <button onClick={onBack} style={styles.backLink}>戻る</button>
+      </div>
+    );
+  }
   if (error) return <div style={styles.errorContainer}><p>{error}</p><button onClick={onBack} style={styles.backLink}>戻る</button></div>;
   if (!book) return null;
 
@@ -338,10 +343,10 @@ const BookDetail: React.FC<BookDetailProps> = ({ bookId, onBack }) => {
               </div>
 
               {shouldShowLock && (
-                <LockScreen type={isTranslation ? 'translation' : 'premium'} onUpgrade={handleLockedUpgrade} />
+                <LockScreen type={isTranslation ? 'translation' : 'premium'} onUpgrade={onUpgrade} />
               )}
               {isTranslationRestricted && (
-                <LockScreen type="translation" onUpgrade={handleLockedUpgrade} />
+                <LockScreen type="translation" onUpgrade={onUpgrade} />
               )}
 
               {!shouldShowLock && !isTranslationRestricted && book.insight && (
@@ -363,7 +368,7 @@ const BookDetail: React.FC<BookDetailProps> = ({ bookId, onBack }) => {
                   ))}
 
                   {shouldShowLock ? (
-                    <LockScreen type={isTranslation ? 'translation' : 'premium'} onUpgrade={handleLockedUpgrade} isReader />
+                    <LockScreen type={isTranslation ? 'translation' : 'premium'} onUpgrade={onUpgrade} isReader />
                   ) : !isTranslationRestricted && (
                     <div style={styles.endMark}>― 完 ―</div>
                   )}
@@ -379,7 +384,7 @@ const BookDetail: React.FC<BookDetailProps> = ({ bookId, onBack }) => {
                 </div>
               )}
               {isTranslationRestricted && (
-                <LockScreen type="translation" onUpgrade={handleLockedUpgrade} isReader />
+                <LockScreen type="translation" onUpgrade={onUpgrade} isReader />
               )}
             </>
           )}
