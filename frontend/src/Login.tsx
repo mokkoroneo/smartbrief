@@ -8,6 +8,7 @@ import { useAuthStore } from './store/authStore';
 
 // --- 1. 共通コンポーネントのProps型定義 ---
 interface InputFieldProps {
+  id: string;
   label: string;
   type: string;
   value: string;
@@ -24,10 +25,11 @@ interface ActionButtonProps {
 }
 
 // --- 2. 共通コンポーネント（型適用） ---
-const InputField: React.FC<InputFieldProps> = ({ label, type, value, onChange, placeholder, required = true }) => (
+const InputField: React.FC<InputFieldProps> = ({ id, label, type, value, onChange, placeholder, required = true }) => (
   <div style={styles.inputGroup}>
-    <label style={styles.label}>{label}</label>
+    <label htmlFor={id} style={styles.label}>{label}</label>
     <input
+      id={id}
       type={type}
       value={value}
       onChange={(e) => onChange(e.target.value)}
@@ -131,11 +133,11 @@ const Login: React.FC = () => {
          <p style={styles.subCatch}>教養深まる、AI要約図書館</p>
       </div>
 
-      <div style={styles.container}>
+      <main style={styles.container}>
         <div style={styles.contentGrid}>
           <div style={styles.infoColumn}>
             <div style={styles.featureBox}>
-              <h3 style={styles.featureTitle}>📚 SmartBriefとは？</h3>
+              <h2 style={styles.featureTitle}>📚 SmartBriefとは？</h2>
               <p style={styles.featureText}>
                 青空文庫の名作文学を、AIが現代人向けに読みやすく要約。<br/>
                 「教養として読んでおきたいけれど、時間がない」<br/>
@@ -164,8 +166,8 @@ const Login: React.FC = () => {
               
               {viewMode === 'login' ? (
                 <form onSubmit={handleLogin}>
-                  <InputField label="ユーザーID / Email" type="text" value={username} onChange={setUsername} placeholder="user@example.com" />
-                  <InputField label="パスワード" type="password" value={password} onChange={setPassword} placeholder="" />
+                  <InputField id="login-username" label="ユーザーID / Email" type="text" value={username} onChange={setUsername} placeholder="user@example.com" />
+                  <InputField id="login-password" label="パスワード" type="password" value={password} onChange={setPassword} placeholder="" />
                   
                   {showResendLink && (
                     <div style={styles.resendArea}>
@@ -190,9 +192,9 @@ const Login: React.FC = () => {
                 </form>
               ) : (
                 <form onSubmit={handleRegister}>
-                  <InputField label="ユーザーID" type="text" value={username} onChange={setUsername} placeholder="半角英数" />
-                  <InputField label="メールアドレス" type="email" value={email} onChange={setEmail} placeholder="example@mail.com" />
-                  <InputField label="パスワード" type="password" value={password} onChange={setPassword} placeholder="8文字以上" />
+                  <InputField id="register-username" label="ユーザーID" type="text" value={username} onChange={setUsername} placeholder="半角英数" />
+                  <InputField id="register-email" label="メールアドレス" type="email" value={email} onChange={setEmail} placeholder="example@mail.com" />
+                  <InputField id="register-password" label="パスワード" type="password" value={password} onChange={setPassword} placeholder="8文字以上" />
                   
                   <div style={styles.checkboxContainer}>
                     <input type="checkbox" id="agree" checked={agreed} onChange={e => setAgreed(e.target.checked)} style={{accentColor: theme.colors.primary}} />
@@ -213,7 +215,7 @@ const Login: React.FC = () => {
             </div>
           </div>
         </div>
-      </div>
+      </main>
       <Footer color={theme.colors.textSub} separatorColor={theme.colors.border} />
     </div>
   );
@@ -230,7 +232,7 @@ const styles: Record<string, React.CSSProperties> = {
   contentGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(350px, 1fr))', gap: '40px', alignItems: 'start' },
   infoColumn: { paddingTop: '20px' },
   featureBox: { padding: '0 20px' },
-  featureTitle: { fontSize: '20px', borderBottom: `2px solid ${theme.colors.accent}`, display: 'inline-block', marginBottom: '20px', paddingBottom: '5px', fontFamily: theme.fonts.heading },
+  featureTitle: { fontSize: '20px', borderBottom: `2px solid ${theme.colors.accent}`, display: 'inline-block', marginTop: '1em', marginBottom: '20px', paddingBottom: '5px', fontFamily: theme.fonts.heading },
   featureText: { lineHeight: '1.8', marginBottom: '20px', fontSize: '15px' },
   featureList: { lineHeight: '2.2', fontSize: '15px', paddingLeft: '20px', color: theme.colors.textMain },
   priceBox: { marginTop: '30px', backgroundColor: '#fff', padding: '25px', borderRadius: '4px', border: `1px solid ${theme.colors.border}`, textAlign: 'center', boxShadow: '0 4px 10px rgba(0,0,0,0.05)' },

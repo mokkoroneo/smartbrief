@@ -59,7 +59,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: '12px',
     cursor: 'pointer',
     transition: 'opacity 0.2s',
-    opacity: 0.8,
+    opacity: 0.9,
   },
   sep: {
     margin: '0 8px',
@@ -68,7 +68,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   copyright: {
     fontSize: '11px',
-    opacity: 0.7,
+    opacity: 0.9,
     fontFamily: theme.fonts.body, 
     margin: 0,
     letterSpacing: '0.05em',

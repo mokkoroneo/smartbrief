@@ -8,7 +8,7 @@ export const theme = {
     background: '#fdfbf7',    // クリーム色（背景）
     surface: '#ffffff',       // カード背景
     textMain: '#333333',      // 墨色
-    textSub: '#718096',       // 鈍色
+    textSub: '#4a5568',       // 鈍色
     border: '#e2e8f0',        // 薄いグレー
     error: '#e53e3e',
   },
