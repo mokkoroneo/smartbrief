@@ -140,6 +140,7 @@ services:
       - JWT_SECRET_KEY=${JWT_SECRET_KEY}
       - JWT_EXPIRATION=${JWT_EXPIRATION}
       - APP_FRONTEND_URL=${APP_FRONTEND_URL}
+      - JAVA_TOOL_OPTIONS=-Duser.timezone=Asia/Tokyo
     depends_on:
       mysql:
         condition: service_healthy 
