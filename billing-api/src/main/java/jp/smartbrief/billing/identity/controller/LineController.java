@@ -3,6 +3,7 @@ package jp.smartbrief.billing.identity.controller;
 import java.util.Map;
 import java.util.Objects; // ★ これで未使用警告が消えます
 
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -48,13 +49,17 @@ public class LineController {
             return Mono.just(createResponse("入力情報が不足しています。", HttpStatus.BAD_REQUEST));
         }
 
-        return userRepository.findByUsername(request.getUsername())
+        return userRepository.findByUsernameOrEmail(request.getUsername())
                 .filter(user -> passwordEncoder.matches(request.getPassword(), user.getPassword()))
                 .flatMap(user -> {
                     user.setLineUserId(request.getLineUserId());
-                    return userRepository.save(user);
+                    return userRepository.save(user)
+                            .map(this::createLinkSuccessResponse)
+                            .onErrorResume(DataIntegrityViolationException.class,
+                                    e -> Mono.just(createResponse(
+                                            "このLINEアカウントは既に別のアカウントに連携されています。",
+                                            HttpStatus.CONFLICT)));
                 })
-                .map(this::createLinkSuccessResponse)
                 .defaultIfEmpty(createResponse("IDまたはパスワードが間違っています。", HttpStatus.UNAUTHORIZED));
     }
 
@@ -100,7 +105,7 @@ public class LineController {
      */
     private ResponseEntity<Map<String, String>> createLinkSuccessResponse(User user) {
         String message;
-        if ("PREMIUM".equalsIgnoreCase(user.getPlanType())) {
+        if (Boolean.TRUE.equals(user.getPremium())) {
             message = "連携に成功しました！\nWebのプレミアム機能がLINEでも有効になります。";
         } else {
             message = "連携に成功しました！\n1日10回までLINEでも無料で読めるようになります。";
@@ -130,12 +135,11 @@ public class LineController {
                         
                         ▼ プレミアム登録・アカウント連携はこちら
                         https://smartbrief.jp/link-account""";
-            } else {
+            } else if (status == HttpStatus.UNAUTHORIZED && "NOT_LINKED".equals(rse.getReason())) {
+                message = "アカウントが連携されていません。\nメニューの「連携する」からログイン情報を入力してください。";
+            } else if (rse.getReason() != null && !rse.getReason().isBlank()) {
                 message = rse.getReason();
             }
-        } else if ("NOT_LINKED".equals(e.getMessage())) {
-            status = HttpStatus.UNAUTHORIZED;
-            message = "アカウントが連携されていません。\nメニューの「連携する」からログイン情報を入力してください。";
         }
 
         // ★修正: Objects.requireNonNull で status をラップし、Null警告と未使用インポート警告を同時に解決
