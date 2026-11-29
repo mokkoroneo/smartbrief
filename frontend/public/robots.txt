@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /search
+Disallow: /authors
+Disallow: /genres
+Disallow: /book/
