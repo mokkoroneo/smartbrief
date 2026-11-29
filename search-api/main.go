@@ -88,6 +88,18 @@ func cleanBody(body string) string {
 	return strings.TrimSpace(re.ReplaceAllString(body, ""))
 }
 
+func buildPreview(body string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	cleaned := strings.Join(strings.Fields(cleanBody(body)), "")
+	runes := []rune(cleaned)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes])
+	}
+	return cleaned
+}
+
 // --- AI Service logic ---
 
 // getEmbedding はテキストをベクトル化します
@@ -235,7 +247,7 @@ func main() {
 							Payload: map[string]*pb.Value{
 								"title":   {Kind: &pb.Value_StringValue{StringValue: t}},
 								"author":  {Kind: &pb.Value_StringValue{StringValue: a}},
-								"preview": {Kind: &pb.Value_StringValue{StringValue: strings.Join(strings.Fields(cleanBody(b)), "")[:200]}},
+								"preview": {Kind: &pb.Value_StringValue{StringValue: buildPreview(b, 200)}},
 							},
 						}},
 					})
@@ -299,8 +311,6 @@ func main() {
 			wg.Add(1)
 			go func(idx int, t, a, p string) {
 				defer wg.Done()
-				time.Sleep(time.Duration(idx*150) * time.Millisecond) // Rate limiting
-
 				gCtx, gCancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer gCancel()
 
