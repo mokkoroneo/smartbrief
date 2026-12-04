@@ -69,7 +69,7 @@ jobs:
         run: |
           docker run --rm --mount "type=bind,source=$PWD,target=/src,readonly" \
             aquasec/trivy:0.76.2 fs --scanners vuln --exit-code 1 \
-            --ignorefile /src/.trivyignore.yaml --format json --list-all-pkgs --show-suppressed /src \
+            --format json --list-all-pkgs --show-suppressed /src \
             > "$RUNNER_TEMP/trivy.json"
       - name: Verify Billing API coverage and report findings
         if: ${{ !cancelled() && steps.scan.outcome != 'skipped' }}
