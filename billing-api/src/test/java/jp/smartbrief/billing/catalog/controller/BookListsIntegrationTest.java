@@ -3,6 +3,7 @@ package jp.smartbrief.billing.catalog.controller;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
+import java.util.Collections;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -14,6 +15,8 @@ import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.test.context.TestPropertySource;
 
 import jp.smartbrief.billing.catalog.dto.BookResponse;
+import jp.smartbrief.billing.catalog.domain.UserBookHistory;
+import jp.smartbrief.billing.catalog.repository.UserBookHistoryRepository;
 import jp.smartbrief.billing.identity.domain.User;
 
 @SpringBootTest
@@ -41,6 +44,8 @@ class BookListsIntegrationTest {
 
     @Autowired
     private BookController bookController;
+    @Autowired
+    private UserBookHistoryRepository historyRepository;
 
     @BeforeAll
     static void createWorksTable(@Autowired DatabaseClient databaseClient) {
@@ -65,20 +70,41 @@ class BookListsIntegrationTest {
     }
 
     @Test
-    void historySortsByViewedAtAndPreservesRepeatedBooksWhileSkippingMissingWorks() {
+    void historyReturnsOnlyTheLatestViewPerBookAndSkipsMissingWorks() {
         execute("""
-                INSERT INTO user_book_history (user_id, book_id, viewed_at) VALUES
-                    (94001, 94003, '2026-01-01 00:00:00'),
-                    (94001, 94001, '2026-01-05 00:00:00'),
-                    (94001, 94002, '2026-01-03 00:00:00'),
-                    (94001, 94004, '2026-01-04 00:00:00'),
-                    (94001, 94001, '2026-01-02 00:00:00')
+                INSERT INTO user_book_history (user_id, book_id, book_title, viewed_at) VALUES
+                    (94001, 94003, 'Oldest work', '2026-01-01 00:00:00'),
+                    (94001, 94001, 'Earlier row at same time', '2026-01-05 00:00:00'),
+                    (94001, 94002, 'Other work at same time', '2026-01-05 00:00:00'),
+                    (94001, 94004, 'Missing work', '2026-01-04 00:00:00'),
+                    (94001, 94001, 'Latest row', '2026-01-05 00:00:00'),
+                    (94001, 94001, 'Older timestamp despite higher id', '2026-01-02 00:00:00')
                 """);
+
+        var history = historyRepository.findHistoryByUserId(USER.getId()).collectList().block(TIMEOUT);
+        assertThat(history).extracting(UserBookHistory::getBookTitle)
+                .containsExactly("Latest row", "Other work at same time", "Missing work", "Oldest work");
 
         var response = bookController.getHistory(USER).block(TIMEOUT);
 
         assertThat(response.getBody()).extracting(BookResponse::getId)
-                .containsExactly(94001, 94002, 94001, 94003);
+                .containsExactly(94001, 94002, 94003);
+    }
+
+    @Test
+    void historyDeduplicatesBeforeApplyingTheLimit() {
+        execute("""
+                INSERT INTO user_book_history (user_id, book_id, viewed_at) VALUES
+                    (94001, 94002, '2026-01-01 00:00:00')
+                """);
+        var recentViews = Collections.nCopies(101, "(94001, 94001, '2026-01-02 00:00:00')");
+        execute("INSERT INTO user_book_history (user_id, book_id, viewed_at) VALUES "
+                + String.join(", ", recentViews));
+
+        var response = bookController.getHistory(USER).block(TIMEOUT);
+
+        assertThat(response.getBody()).extracting(BookResponse::getId)
+                .containsExactly(94001, 94002);
     }
 
     @Test

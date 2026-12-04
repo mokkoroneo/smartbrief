@@ -205,9 +205,9 @@ const Dashboard: React.FC<DashboardProps> = ({ onBookSelect, onUpgrade, onManage
           {loading ? (
             <div style={styles.loadingContainer}>書架のデータを読み込んでいます...</div>
           ) : activeContent.items.length > 0 ? (
-            <div style={{ ...styles.bookGrid, ...(isMobile ? styles.bookGridMobile : {}) }}>
-              {activeContent.items.map(book => (
-                <BookCard key={book.id} book={book} onClick={() => onBookSelect(book.id)} />
+            <div key={activeView} style={{ ...styles.bookGrid, ...(isMobile ? styles.bookGridMobile : {}) }}>
+              {activeContent.items.map((book, index) => (
+                <BookCard key={`${activeView}-${book.id}-${index}`} book={book} onClick={() => onBookSelect(book.id)} />
               ))}
             </div>
           ) : (
