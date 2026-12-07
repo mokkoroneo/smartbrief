@@ -3,7 +3,7 @@ package jp.smartbrief.billing.catalog.controller;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Arrays;
-import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -45,6 +45,8 @@ public class BookController {
 
     private static final Duration MASTER_CACHE_TTL = Duration.ofMinutes(30);
     private static final Duration RANKING_CACHE_TTL = Duration.ofMinutes(5);
+    private static final int RANKING_LIMIT = 10;
+    private static final int RANKING_BATCH_SIZE = 50;
 
     private final WorkRepository workRepository;
     private final UserBookHistoryRepository historyRepository;
@@ -80,21 +82,37 @@ public class BookController {
                             .collect(Collectors.toList());
                 }))
                 .cache(v -> MASTER_CACHE_TTL, e -> Duration.ZERO, () -> Duration.ZERO);
-        cachedRankingWorks = Mono.defer(() -> historyRepository.findTopBookIds()
+        cachedRankingWorks = Mono.defer(() -> loadRankingWorks(0, new LinkedHashMap<>()))
+                .cache(v -> RANKING_CACHE_TTL, e -> Duration.ZERO, () -> Duration.ZERO);
+    }
+
+    private Mono<List<Work>> loadRankingWorks(int offset, Map<Integer, Work> rankedWorks) {
+        return historyRepository.findRankingCandidateIds(RANKING_BATCH_SIZE, offset)
                 .collectList()
                 .flatMap(ids -> {
                     if (ids.isEmpty()) {
-                        return Mono.just(List.<Work>of());
+                        return Mono.just(List.copyOf(rankedWorks.values()));
                     }
 
                     return workRepository.findVisibleWorksByIds(ids)
-                            .collectList()
-                            .map(works -> {
-                                works.sort(Comparator.comparingInt(w -> ids.indexOf(w.getId())));
-                                return works;
+                            .collectMap(Work::getId)
+                            .flatMap(visibleById -> {
+                                // Use the history order and keep the first occurrence if a work moves between batches.
+                                for (Integer id : ids) {
+                                    Work work = visibleById.get(id);
+                                    if (work != null) {
+                                        rankedWorks.putIfAbsent(id, work);
+                                        if (rankedWorks.size() == RANKING_LIMIT) {
+                                            return Mono.just(List.copyOf(rankedWorks.values()));
+                                        }
+                                    }
+                                }
+                                if (ids.size() < RANKING_BATCH_SIZE) {
+                                    return Mono.just(List.copyOf(rankedWorks.values()));
+                                }
+                                return Mono.defer(() -> loadRankingWorks(offset + ids.size(), rankedWorks));
                             });
-                }))
-                .cache(v -> RANKING_CACHE_TTL, e -> Duration.ZERO, () -> Duration.ZERO);
+                });
     }
 
     // =========================================================================

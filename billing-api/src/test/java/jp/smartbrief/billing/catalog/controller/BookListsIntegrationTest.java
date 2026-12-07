@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Collections;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -57,6 +59,7 @@ class BookListsIntegrationTest {
 
     @BeforeEach
     void insertWorks() {
+        bookController.initCaches();
         execute("""
                 INSERT INTO aozora_db.works (work_id, title)
                 VALUES (94001, 'One'), (94002, 'Two'), (94003, 'Three')
@@ -71,6 +74,8 @@ class BookListsIntegrationTest {
         execute("DELETE FROM aozora_db.work_groups WHERE group_id IN (94001, 94003)");
         execute("DELETE FROM aozora_db.aozora_catalog_meta WHERE work_id = 94002");
         execute("DELETE FROM aozora_db.works WHERE work_id IN (94001, 94002, 94003, 94004)");
+        execute("DELETE FROM aozora_db.work_listing_state WHERE work_id IN (94103, 94105, 94151)");
+        execute("DELETE FROM aozora_db.works WHERE work_id BETWEEN 94101 AND 94152");
     }
 
     @Test
@@ -208,6 +213,35 @@ class BookListsIntegrationTest {
                 .extracting(BookResponse::getId).contains(94001, 94002, 94003);
         assertThat(bookController.getFavorites(USER).block(TIMEOUT).getBody())
                 .extracting(BookResponse::getId).containsExactlyInAnyOrder(94002, 94003);
+    }
+
+    @Test
+    void rankingFillsTenFromLaterCandidatesAfterExcludingHiddenEpisodesAndMissingWorks() {
+        String historyValues = IntStream.rangeClosed(0, 51)
+                .map(index -> 94152 - index)
+                .mapToObj(bookId -> "(94001, " + bookId + ")")
+                .collect(Collectors.joining(", "));
+        execute("INSERT INTO user_book_history (user_id, book_id) VALUES " + historyValues + ", (94001, 94110)");
+        execute("""
+                INSERT INTO aozora_db.works (work_id, title) VALUES
+                    (94101, 'One'), (94102, 'Two'), (94103, 'Hidden edition'),
+                    (94105, 'Hidden episode'), (94106, 'Six'), (94107, 'Seven'), (94108, 'Eight'),
+                    (94109, 'Nine'), (94110, 'Ten'), (94111, 'Eleven'), (94112, 'Twelve'),
+                    (94151, 'First in the next batch'), (94152, 'Second in the next batch')
+                """);
+        execute("""
+                INSERT INTO aozora_db.work_listing_state (work_id, listing_policy) VALUES
+                    (94103, 'hide_alt_edition'), (94105, 'under_series_parent'), (94151, 'show_in_list')
+                """);
+
+        assertThat(historyRepository.findRankingCandidateIds(6, 0).collectList().block(TIMEOUT))
+                .containsExactly(94110, 94101, 94102, 94103, 94104, 94105);
+        assertThat(historyRepository.findRankingCandidateIds(50, 50).collectList().block(TIMEOUT))
+                .containsExactly(94151, 94152);
+
+        var response = bookController.getRanking(null).block(TIMEOUT);
+        assertThat(response.getBody()).extracting(BookResponse::getId)
+                .containsExactly(94110, 94101, 94102, 94106, 94107, 94108, 94109, 94111, 94112, 94151);
     }
 
     private void execute(String sql) {
