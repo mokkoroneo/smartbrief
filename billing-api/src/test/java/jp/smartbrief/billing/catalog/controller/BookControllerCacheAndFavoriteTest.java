@@ -6,11 +6,14 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -110,7 +113,7 @@ class BookControllerCacheAndFavoriteTest {
                 .build();
         Work second = Work.builder().id(22).build();
         List<Integer> rankedIds = List.of(first.getId(), second.getId());
-        when(historyRepository.findTopBookIds()).thenReturn(Flux.fromIterable(rankedIds));
+        when(historyRepository.findRankingCandidateIds(50, 0)).thenReturn(Flux.fromIterable(rankedIds));
         when(workRepository.findVisibleWorksByIds(rankedIds)).thenReturn(Flux.just(second, first));
         User free = User.builder().id(USER_ID).planType(User.Plan.FREE.name()).build();
         User premium = User.builder()
@@ -136,8 +139,28 @@ class BookControllerCacheAndFavoriteTest {
                 .assertNext(response -> assertFreeRanking(response, rankedIds))
                 .verifyComplete();
 
-        verify(historyRepository).findTopBookIds();
+        verify(historyRepository).findRankingCandidateIds(50, 0);
         verify(workRepository).findVisibleWorksByIds(rankedIds);
+    }
+
+    @Test
+    void returnsFewerThanTenWhenAFullBatchIsFollowedByNoMoreCandidates() {
+        List<Integer> candidates = IntStream.rangeClosed(1, 50).boxed().toList();
+        when(historyRepository.findRankingCandidateIds(50, 0)).thenReturn(Flux.fromIterable(candidates));
+        when(historyRepository.findRankingCandidateIds(50, 50)).thenReturn(Flux.empty());
+        when(workRepository.findVisibleWorksByIds(candidates)).thenReturn(Flux.just(
+                Work.builder().id(49).build(), Work.builder().id(2).build()));
+
+        StepVerifier.create(controller.getRanking(null))
+                .assertNext(response -> assertThat(response.getBody())
+                        .extracting(BookResponse::getId).containsExactly(2, 49))
+                .expectComplete()
+                .verify(Duration.ofSeconds(5));
+
+        verify(historyRepository).findRankingCandidateIds(50, 0);
+        verify(historyRepository).findRankingCandidateIds(50, 50);
+        verify(workRepository).findVisibleWorksByIds(candidates);
+        verifyNoMoreInteractions(historyRepository, workRepository);
     }
 
     @Test
