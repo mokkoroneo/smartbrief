@@ -1,6 +1,8 @@
 package jp.smartbrief.billing.catalog.dto;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import java.util.List;
 import jp.smartbrief.billing.catalog.domain.Work;
 import lombok.Data;
 
@@ -48,6 +50,21 @@ public class BookResponse {
     // --- 古いWeb版との互換性維持用 ---
     private String summaryHq;
     private String summary300;
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Edition edition;
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Series series;
+
+    public record Edition(Integer representativeWorkId, boolean alternateEdition, List<EditionMember> editions) {}
+
+    public record EditionMember(Integer workId, String title, String subtitle, String orthography,
+                                String translator, String aozoraUrl) {}
+
+    public record Series(Integer representativeWorkId, String title, List<SeriesEpisode> episodes) {}
+
+    public record SeriesEpisode(Integer workId, String episodeLabel, String title, boolean hasSummary) {}
 
     /**
      * DBエンティティ(Work)をDTOに変換するファクトリーメソッド

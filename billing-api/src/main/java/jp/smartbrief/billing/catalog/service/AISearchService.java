@@ -1,6 +1,7 @@
 package jp.smartbrief.billing.catalog.service;
 
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -21,15 +22,7 @@ import reactor.core.publisher.Flux;
 @RequiredArgsConstructor
 @Slf4j
 public class AISearchService {
-     /**
-
-     * ユーザーの感情や意図から作品をベクトル検索し、
-
-     * AIによる推薦理由を付与して返却する。
-
-     */
-
-private final WorkRepository workRepository;
+    private final WorkRepository workRepository;
     private final WebClient webClient = WebClient.create("http://search-api:8081");
 
     public Flux<Work> searchBySemantics(String query) {
@@ -39,58 +32,28 @@ private final WorkRepository workRepository;
                 .bodyToMono(RichSearchHit[].class)
                 .flatMapMany(this::mergeWithDatabaseData)
                 .onErrorResume(e -> {
-                    log.error("🔥 AI Search API Error: {}", e.getMessage());
+                    log.error("AI Search API Error: {}", e.getMessage());
                     return Flux.empty();
                 });
     }
 
     private Flux<Work> mergeWithDatabaseData(RichSearchHit[] searchHits) {
-        if (searchHits == null || searchHits.length == 0) return Flux.empty();
-
-        // 1. nullを除去してIDリストを作成
-        List<Long> longIds = Arrays.stream(searchHits)
-                .map(RichSearchHit::id)
+        Map<Integer, RichSearchHit> firstHitById = Arrays.stream(searchHits)
                 .filter(Objects::nonNull)
-                .toList();
-
-        if (longIds.isEmpty()) return Flux.empty();
-
-        // 2. マッピング用のデータ保持
-        Map<Long, RichSearchHit> aiDataMap = Arrays.stream(searchHits)
                 .filter(hit -> hit.id() != null)
-                .collect(Collectors.toMap(RichSearchHit::id, Function.identity()));
+                .collect(Collectors.toMap(hit -> hit.id().intValue(), Function.identity(), (first, next) -> first,
+                        LinkedHashMap::new));
+        if (firstHitById.isEmpty()) return Flux.empty();
 
-        // 3. MySQL検索用のIntegerリスト作成 (Nullを除去し、List.copyOfで不変・非nullを保証)
-        List<Integer> intIds = longIds.stream()
-                .map(Long::intValue)
-                .filter(Objects::nonNull)
-                .collect(Collectors.collectingAndThen(Collectors.toList(), List::copyOf));
-
-        // ★ 修正箇所: Objects.requireNonNull を使用して Null type safety 警告を解消
-        return workRepository.findAllByIdIn(Objects.requireNonNull(intIds))
-                .collectList()
-                .flatMapMany(dbWorks -> {
-                    Map<Integer, Work> dbWorkMap = dbWorks.stream()
-                            .filter(Objects::nonNull)
-                            .collect(Collectors.toMap(Work::getId, Function.identity()));
-
-                    return Flux.fromIterable(longIds)
-                            .map(longId -> {
-                                Integer intId = (longId != null) ? longId.intValue() : null;
-                                if (intId == null) return null;
-
-                                Work work = dbWorkMap.get(intId);
-                                if (work != null) {
-                                    RichSearchHit aiData = aiDataMap.get(longId);
-                                    if (aiData != null) {
-                                        work.setAiReason(aiData.aiReason());
-                                        work.setMatchScore(aiData.score());
-                                    }
-                                    return work;
-                                }
-                                return null;
-                            })
-                            .filter(Objects::nonNull);
-                });
+        return workRepository.findVisibleWorksByIds(List.copyOf(firstHitById.keySet()))
+                .collectMap(Work::getId)
+                .flatMapMany(worksById -> Flux.fromIterable(firstHitById.entrySet())
+                        .filter(entry -> worksById.containsKey(entry.getKey()))
+                        .map(entry -> {
+                            Work work = worksById.get(entry.getKey());
+                            work.setAiReason(entry.getValue().aiReason());
+                            work.setMatchScore(entry.getValue().score());
+                            return work;
+                        }));
     }
 }

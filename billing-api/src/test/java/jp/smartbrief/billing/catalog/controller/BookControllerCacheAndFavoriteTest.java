@@ -111,7 +111,7 @@ class BookControllerCacheAndFavoriteTest {
         Work second = Work.builder().id(22).build();
         List<Integer> rankedIds = List.of(first.getId(), second.getId());
         when(historyRepository.findTopBookIds()).thenReturn(Flux.fromIterable(rankedIds));
-        when(workRepository.findAllByIdIn(rankedIds)).thenReturn(Flux.just(second, first));
+        when(workRepository.findVisibleWorksByIds(rankedIds)).thenReturn(Flux.just(second, first));
         User free = User.builder().id(USER_ID).planType(User.Plan.FREE.name()).build();
         User premium = User.builder()
                 .id(USER_ID + 1)
@@ -137,7 +137,7 @@ class BookControllerCacheAndFavoriteTest {
                 .verifyComplete();
 
         verify(historyRepository).findTopBookIds();
-        verify(workRepository).findAllByIdIn(rankedIds);
+        verify(workRepository).findVisibleWorksByIds(rankedIds);
     }
 
     @Test

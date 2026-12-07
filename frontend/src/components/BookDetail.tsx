@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
+import { Link } from 'react-router-dom';
 import remarkBreaks from 'remark-breaks';
 import type { Root, RootContent } from 'mdast';
 import Footer from './Footer';
@@ -36,6 +37,26 @@ interface BookData {
   aozoraUrl?: string;
   locked?: boolean;
   translationRestricted?: boolean;
+  edition?: {
+    representativeWorkId: number;
+    alternateEdition: boolean;
+    editions: {
+      workId: number;
+      title: string;
+      subtitle?: string | null;
+      orthography?: string | null;
+      translator?: string | null;
+    }[];
+  };
+  series?: {
+    title: string;
+    episodes: {
+      workId: number;
+      episodeLabel?: string | null;
+      title: string;
+      hasSummary: boolean;
+    }[];
+  };
 }
 
 interface FavoriteResponse {
@@ -150,6 +171,10 @@ const BookDetail: React.FC<BookDetailProps> = ({ bookId, onBack, onUpgrade }) =>
   const [favLoading, setFavLoading] = useState(false);
   const [viewMode, setViewMode] = useState<'summary' | 'full'>('summary');
   const [show3DReader, setShow3DReader] = useState(false);
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [bookId]);
 
   // Handlers
   const fetchData = useCallback(async <T,>(
@@ -305,6 +330,13 @@ const BookDetail: React.FC<BookDetailProps> = ({ bookId, onBack, onUpgrade }) =>
           )}
         </header>
 
+        {book.edition?.alternateEdition && (
+          <p style={styles.summaryNote}>
+            このページは別版です。{' '}
+            <Link to={`/book/${book.edition.representativeWorkId}`}>代表版を開く</Link>
+          </p>
+        )}
+
         {/* Tabs */}
         <div style={styles.tabWrapper}>
           <button
@@ -389,6 +421,39 @@ const BookDetail: React.FC<BookDetailProps> = ({ bookId, onBack, onUpgrade }) =>
             </>
           )}
         </div>
+
+        {book.edition && book.edition.editions.length > 0 && (
+          <section style={styles.contentBody} aria-labelledby="edition-heading">
+            <h2 id="edition-heading" style={styles.sectionTitle}>別版一覧</h2>
+            <ul>
+              {book.edition.editions.map(edition => (
+                <li key={edition.workId}>
+                  <Link to={`/book/${edition.workId}`} aria-current={edition.workId === book.id ? 'page' : undefined}>
+                    {edition.title}{edition.subtitle && ` — ${edition.subtitle}`}
+                  </Link>
+                  {edition.orthography && `（${edition.orthography}）`}
+                  {edition.translator && ` 訳 ${edition.translator}`}
+                  {edition.workId === book.edition?.representativeWorkId && '（代表版）'}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        {book.series && book.series.episodes.length > 0 && (
+          <section style={styles.contentBody} aria-labelledby="series-heading">
+            <h2 id="series-heading" style={styles.sectionTitle}>{book.series.title}の各話</h2>
+            <ol>
+              {book.series.episodes.map(episode => (
+                <li key={episode.workId}>
+                  <Link to={`/book/${episode.workId}`} aria-current={episode.workId === book.id ? 'page' : undefined}>
+                    {episode.episodeLabel || episode.title}
+                  </Link>
+                  {episode.hasSummary && '（要約あり）'}
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
 
         <footer style={styles.bookFooter}>
           {!shouldShowLock && rawSummary && (

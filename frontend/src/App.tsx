@@ -136,7 +136,7 @@ const BookDetailPage: React.FC<{ onUpgrade: () => void }> = ({ onUpgrade }) => {
   const navigate = useNavigate();
   return (
     <div style={styles.pageContainer}>
-      <BookDetail bookId={bookId} onBack={() => navigate(-1)} onUpgrade={onUpgrade} />
+      <BookDetail key={bookId} bookId={bookId} onBack={() => navigate(-1)} onUpgrade={onUpgrade} />
     </div>
   );
 };

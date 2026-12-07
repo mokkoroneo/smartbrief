@@ -29,7 +29,17 @@ public interface UserBookHistoryRepository extends R2dbcRepository<UserBookHisto
             """)
     Flux<UserBookHistory> findHistoryByUserId(Long userId);
 
-    @Query("SELECT book_id FROM user_book_history WHERE book_id IS NOT NULL GROUP BY book_id ORDER BY COUNT(book_id) DESC LIMIT 10")
+    @Query("""
+            SELECT w.work_id
+            FROM user_book_history h
+            JOIN aozora_db.works w ON w.work_id = h.book_id
+            LEFT JOIN aozora_db.work_listing_state listing ON listing.work_id = w.work_id
+            WHERE """ + WorkRepository.VISIBLE + """
+
+            GROUP BY w.work_id
+            ORDER BY COUNT(*) DESC
+            LIMIT 10
+            """)
     Flux<Integer> findTopBookIds();
 
     Mono<UserBookHistory> findFirstByUserIdAndBookIdOrderByViewedAtDesc(Long userId, Integer bookId);

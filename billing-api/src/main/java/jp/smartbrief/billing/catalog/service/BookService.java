@@ -55,12 +55,33 @@ public class BookService {
 
         return workRepository.findById(workId)
                 .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "作品が見つかりません")))
-                .flatMap(work -> processViewAndCreateResponse(work, userId, context.isPremium(), dailyLimit));
+                .flatMap(work -> addGroupDetails(work, createResponse(work, context.isPremium()))
+                        .flatMap(response -> recordView(work, response, userId, context.isPremium(), dailyLimit)));
     }
 
-    private Mono<BookResponse> processViewAndCreateResponse(
-            Work work, Long userId, boolean isPremium, int dailyLimit) {
-        BookResponse response = createResponse(work, isPremium);
+    private Mono<BookResponse> addGroupDetails(Work work, BookResponse response) {
+        Mono<List<BookResponse.EditionMember>> editions = work.getEditionGroupId() == null
+                ? Mono.just(List.of()) : workRepository.findEditionMembers(work.getEditionGroupId()).collectList();
+        Mono<List<BookResponse.SeriesEpisode>> episodes = work.getSeriesGroupId() == null
+                ? Mono.just(List.of())
+                : workRepository.findSeriesEpisodes(work.getSeriesGroupId())
+                        .map(episode -> new BookResponse.SeriesEpisode(
+                                episode.workId(), episode.episodeLabel(), episode.title(), episode.hasSummary() != 0))
+                        .collectList();
+        return Mono.zip(editions, episodes, (editionMembers, seriesEpisodes) -> {
+            if (work.getEditionGroupId() != null) {
+                response.setEdition(new BookResponse.Edition(work.getEditionWorkId(),
+                        !Objects.equals(work.getId(), work.getEditionWorkId()), editionMembers));
+            }
+            if (work.getSeriesGroupId() != null) {
+                response.setSeries(new BookResponse.Series(work.getSeriesWorkId(), work.getSeriesTitle(), seriesEpisodes));
+            }
+            return response;
+        });
+    }
+
+    private Mono<BookResponse> recordView(
+            Work work, BookResponse response, Long userId, boolean isPremium, int dailyLimit) {
         Integer bookId = work.getId();
         if (response.isLocked() || bookId == null) {
             return Mono.just(response);

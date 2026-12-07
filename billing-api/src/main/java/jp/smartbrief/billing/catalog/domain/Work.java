@@ -1,6 +1,7 @@
 package jp.smartbrief.billing.catalog.domain;
 
 import org.springframework.data.annotation.Id;
+import org.springframework.data.annotation.ReadOnlyProperty;
 // ★追加: DBに保存しないフィールドを示すアノテーション
 import org.springframework.data.annotation.Transient; 
 import org.springframework.data.relational.core.mapping.Column;
@@ -48,6 +49,14 @@ public class Work {
     @Column("is_hq")
     private Boolean isHq; 
 
+    // MySQL returns a numeric type for CASE expressions, including when both branches are flags.
+    @ReadOnlyProperty
+    private Integer resolvedHq;
+
+    public Boolean getIsHq() {
+        return resolvedHq == null ? isHq : Boolean.valueOf(resolvedHq != 0);
+    }
+
     @Column("catchphrase")
     private String catchphrase;
 
@@ -72,6 +81,21 @@ public class Work {
 
     @Column("body_text")
     private String bodyText;
+
+    @ReadOnlyProperty
+    private Long editionGroupId;
+
+    @ReadOnlyProperty
+    private Integer editionWorkId;
+
+    @ReadOnlyProperty
+    private Long seriesGroupId;
+
+    @ReadOnlyProperty
+    private Integer seriesWorkId;
+
+    @ReadOnlyProperty
+    private String seriesTitle;
 
     // ========================================================================
     // ★★★ Step 2 追加：AI検索時のみ使用する一時フィールド ★★★

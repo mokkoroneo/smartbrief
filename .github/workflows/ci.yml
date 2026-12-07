@@ -155,7 +155,9 @@ jobs:
           MYSQL_CONTAINER: ${{ job.services.mysql.id }}
         run: |
           docker exec --env "MYSQL_PWD=$TEST_MYSQL_PASSWORD" "$MYSQL_CONTAINER" \
-            mysql --user=root --execute='CREATE DATABASE IF NOT EXISTS test; CREATE DATABASE IF NOT EXISTS aozora;'
+            mysql --user=root --execute='CREATE DATABASE IF NOT EXISTS test; CREATE DATABASE IF NOT EXISTS aozora; CREATE DATABASE IF NOT EXISTS aozora_db;'
+          sed -n '/^-- Bundled catalog tables$/,$p' ../init.sql |
+            docker exec -i --env "MYSQL_PWD=$TEST_MYSQL_PASSWORD" "$MYSQL_CONTAINER" mysql --user=root aozora_db
       - name: Gradle check
         run: |
           for attempt in 1 2 3; do
