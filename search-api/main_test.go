@@ -1,9 +1,14 @@
 package main
 
 import (
+	"context"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	pb "github.com/qdrant/go-client/qdrant"
+	"google.golang.org/grpc"
 )
 
 func TestBuildPreview(t *testing.T) {
@@ -42,5 +47,59 @@ func TestBuildPreview(t *testing.T) {
 				t.Errorf("buildPreview() returned %d runes, want %d", count, wantCount)
 			}
 		})
+	}
+}
+
+type rankedPoints struct {
+	pb.PointsClient
+	ids   []uint64
+	calls int
+}
+
+func (p *rankedPoints) Search(_ context.Context, req *pb.SearchPoints, _ ...grpc.CallOption) (*pb.SearchResponse, error) {
+	p.calls++
+	excluded := make(map[uint64]bool)
+	for _, condition := range req.GetFilter().GetMustNot() {
+		for _, id := range condition.GetHasId().GetHasId() {
+			excluded[id.GetNum()] = true
+		}
+	}
+	result := &pb.SearchResponse{}
+	for _, id := range p.ids {
+		if !excluded[id] {
+			result.Result = append(result.Result, &pb.ScoredPoint{Id: pb.NewIDNum(id)})
+		}
+		if len(result.Result) == int(req.Limit) {
+			break
+		}
+	}
+	return result, nil
+}
+
+func TestSearchDistinctRefillsAfterSeriesHitsAndExcludesOldEditionPoints(t *testing.T) {
+	seriesID := uint64(100)
+	listing := searchListing{
+		excluded:                 []*pb.PointId{pb.NewIDNum(200)},
+		byEpisode:                make(map[uint64]uint64),
+		episodesByRepresentative: make(map[uint64][]*pb.PointId),
+	}
+	points := &rankedPoints{ids: []uint64{200}}
+	for id := uint64(101); id <= 120; id++ {
+		listing.byEpisode[id] = seriesID
+		listing.episodesByRepresentative[seriesID] = append(listing.episodesByRepresentative[seriesID], pb.NewIDNum(id))
+		points.ids = append(points.ids, id)
+	}
+	points.ids = append(points.ids, 100, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210)
+	hits, err := searchDistinct(context.Background(), points, nil, listing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []uint64
+	for _, hit := range hits {
+		got = append(got, hit.GetId().GetNum())
+	}
+	want := []uint64{101, 201, 202, 203, 204, 205, 206, 207, 208, 209}
+	if !slices.Equal(got, want) || points.calls != 2 {
+		t.Fatalf("got IDs %v in %d calls, want %v in 2 calls", got, points.calls, want)
 	}
 }

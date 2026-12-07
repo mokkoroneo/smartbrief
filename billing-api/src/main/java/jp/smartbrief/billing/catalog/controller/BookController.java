@@ -87,7 +87,7 @@ public class BookController {
                         return Mono.just(List.<Work>of());
                     }
 
-                    return workRepository.findAllByIdIn(ids)
+                    return workRepository.findVisibleWorksByIds(ids)
                             .collectList()
                             .map(works -> {
                                 works.sort(Comparator.comparingInt(w -> ids.indexOf(w.getId())));
@@ -240,23 +240,25 @@ public class BookController {
         boolean isLengthDesc = "length_desc".equalsIgnoreCase(sort);
 
         Flux<Work> worksFlux;
+        Mono<Long> total;
 
-if ("translation".equalsIgnoreCase(type)) {
+        if ("translation".equalsIgnoreCase(type)) {
             worksFlux = isLengthDesc 
                     ? workRepository.findByCategoryOrderByLength("Gutenberg", safeLimit, safeOffset) // ★1箇所目
                     : workRepository.findByCategory("Gutenberg", safeLimit, safeOffset);             // ★2箇所目
+            total = workRepository.countByCategory("Gutenberg");
         } else {
-            if (query == null || query.isBlank()) return Mono.just(ResponseEntity.ok(List.of()));
+            if (query == null || query.isBlank()) {
+                return Mono.just(ResponseEntity.ok().header("X-Total-Count", "0").body(List.of()));
+            }
             String searchPattern = "%" + query.trim() + "%";
             worksFlux = isLengthDesc
                     ? workRepository.searchByKeywordOrderByLength(searchPattern, safeLimit, safeOffset) // ★3箇所目
                     : workRepository.searchByKeyword(searchPattern, safeLimit, safeOffset);             // ★4箇所目
+            total = workRepository.countByKeyword(searchPattern, isLengthDesc);
         }
 
-        return worksFlux
-                .map(work -> BookResponse.from(work, context.isPremium()))
-                .collectList()
-                .map(ResponseEntity::ok);
+        return pageResponse(worksFlux, total, context.isPremium());
     }
 
     // ★修正: produces を指定し、戻り値を ResponseEntity で包む
@@ -274,13 +276,11 @@ if ("translation".equalsIgnoreCase(type)) {
         UserContext context = UserContext.from(user);
         String searchPattern = "%" + genre.trim() + "%";
 
-        Flux<Work> worksFlux = "length_desc".equalsIgnoreCase(sort)
+        boolean isLengthDesc = "length_desc".equalsIgnoreCase(sort);
+        Flux<Work> worksFlux = isLengthDesc
                 ? workRepository.findByGenreTagContainingOrderByLength(searchPattern, safeLimit, safeOffset) // ★5箇所目
                 : workRepository.findByGenreTagContaining(searchPattern, safeLimit, safeOffset);             // ★6箇所目
-        return worksFlux
-                .map(work -> BookResponse.from(work, context.isPremium()))
-                .collectList()
-                .map(ResponseEntity::ok);
+        return pageResponse(worksFlux, workRepository.countByGenre(searchPattern, isLengthDesc), context.isPremium());
     }
 
     // ★修正: produces を指定し、戻り値を ResponseEntity で包む
@@ -323,6 +323,11 @@ if ("translation".equalsIgnoreCase(type)) {
     // =========================================================================
     // ヘルパーメソッド
     // =========================================================================
+
+    private Mono<ResponseEntity<List<BookResponse>>> pageResponse(Flux<Work> works, Mono<Long> total, boolean isPremium) {
+        return Mono.zip(works.map(work -> BookResponse.from(work, isPremium)).collectList(), total,
+                (books, count) -> ResponseEntity.ok().header("X-Total-Count", count.toString()).body(books));
+    }
 
     private Mono<List<BookResponse>> loadBooksInOrder(List<Integer> bookIds, boolean isPremium) {
         if (bookIds.isEmpty()) {

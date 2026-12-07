@@ -221,41 +221,15 @@ func main() {
 	http.HandleFunc("/index", func(w http.ResponseWriter, r *http.Request) {
 		go func() {
 			log.Println("🚀 Indexing started...")
-			_, conn, _ := newQdrantClient()
+			_, conn, err := newQdrantClient()
+			if err != nil {
+				log.Printf("Index connection failed: %v", err)
+				return
+			}
 			defer conn.Close()
-			pClient := pb.NewPointsClient(conn)
-			lastId := 0
-			for {
-				rows, _ := db.Query("SELECT work_id, title, author_name, full_text FROM works WHERE full_text IS NOT NULL AND CHAR_LENGTH(full_text) > ? AND work_id > ? ORDER BY work_id ASC LIMIT 100", MinTextLength, lastId)
-				count := 0
-				for rows.Next() {
-					var id int
-					var t, a, b string
-					rows.Scan(&id, &t, &a, &b)
-					lastId = id
-					count++
-
-					vec, err := getEmbedding(context.Background(), t+" "+cleanBody(b))
-					if err != nil {
-						continue
-					}
-					pClient.Upsert(context.Background(), &pb.UpsertPoints{
-						CollectionName: CollectionName,
-						Points: []*pb.PointStruct{{
-							Id:      &pb.PointId{PointIdOptions: &pb.PointId_Num{Num: uint64(id)}},
-							Vectors: &pb.Vectors{VectorsOptions: &pb.Vectors_Vector{Vector: &pb.Vector{Data: vec}}},
-							Payload: map[string]*pb.Value{
-								"title":   {Kind: &pb.Value_StringValue{StringValue: t}},
-								"author":  {Kind: &pb.Value_StringValue{StringValue: a}},
-								"preview": {Kind: &pb.Value_StringValue{StringValue: buildPreview(b, 200)}},
-							},
-						}},
-					})
-				}
-				rows.Close()
-				if count == 0 {
-					break
-				}
+			if err := indexWorks(context.Background(), pb.NewPointsClient(conn)); err != nil {
+				log.Printf("Indexing failed: %v", err)
+				return
 			}
 			log.Println("🎉 Indexing finished")
 		}()
@@ -270,7 +244,7 @@ func main() {
 			return
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 		defer cancel()
 
 		vec, err := getEmbedding(ctx, query)
@@ -280,46 +254,47 @@ func main() {
 			return
 		}
 
-		_, conn, _ := newQdrantClient()
-		defer conn.Close()
-		pClient := pb.NewPointsClient(conn)
-
-		res, err := pClient.Search(ctx, &pb.SearchPoints{
-			CollectionName: CollectionName,
-			Vector:         vec,
-			Limit:          10,
-			WithPayload:    &pb.WithPayloadSelector{SelectorOptions: &pb.WithPayloadSelector_Enable{Enable: true}},
-		})
+		_, conn, err := newQdrantClient()
 		if err != nil {
 			http.Error(w, "search failed", 500)
 			return
 		}
+		defer conn.Close()
 
-		results := make([]RichSearchHit, 0)
-		var mu sync.Mutex
+		listing, err := loadSearchListing(ctx)
+		if err != nil {
+			log.Printf("Load search listing: %v", err)
+			http.Error(w, "search failed", 500)
+			return
+		}
+		hits, err := searchDistinct(ctx, pb.NewPointsClient(conn), vec, listing)
+		if err != nil {
+			log.Printf("Search vectors: %v", err)
+			http.Error(w, "search failed", 500)
+			return
+		}
+
+		results := make([]RichSearchHit, len(hits))
 		var wg sync.WaitGroup
-
-		for i, hit := range res.Result {
+		for i, hit := range hits {
 			title := safeGetString(hit.Payload, "title")
 			author := safeGetString(hit.Payload, "author")
 			preview := safeGetString(hit.Payload, "preview")
-
-			results = append(results, RichSearchHit{
-				ID: hit.Id.GetNum(), Score: hit.Score, Title: title, Author: author,
-			})
+			id := hit.GetId().GetNum()
+			result := RichSearchHit{ID: id, Title: title, Author: author}
+			if displayID, isEpisode := listing.byEpisode[id]; isEpisode {
+				result = listing.representatives[displayID]
+			}
+			result.Score = hit.Score
+			results[i] = result
 
 			wg.Add(1)
-			go func(idx int, t, a, p string) {
+			go func() {
 				defer wg.Done()
-				gCtx, gCancel := context.WithTimeout(context.Background(), 15*time.Second)
+				gCtx, gCancel := context.WithTimeout(ctx, 15*time.Second)
 				defer gCancel()
-
-				reason := generateReasonWithGroq(gCtx, query, t, a, p)
-
-				mu.Lock()
-				results[idx].AIReason = reason
-				mu.Unlock()
-			}(i, title, author, preview)
+				results[i].AIReason = generateReasonWithGroq(gCtx, query, title, author, preview)
+			}()
 		}
 		wg.Wait()
 

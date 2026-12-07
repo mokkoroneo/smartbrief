@@ -109,3 +109,62 @@ CREATE TABLE IF NOT EXISTS works (
     full_text LONGTEXT
     
 );
+
+-- Bundled catalog tables
+CREATE TABLE IF NOT EXISTS aozora_catalog_meta (
+    work_id INT NOT NULL PRIMARY KEY,
+    title VARCHAR(255) NOT NULL,
+    subtitle VARCHAR(255),
+    orthography VARCHAR(64),
+    author_name VARCHAR(255),
+    translator VARCHAR(255),
+    card_url VARCHAR(255),
+    imported_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_aozora_meta_orthography (orthography)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS work_groups (
+    group_id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    group_type ENUM('edition', 'series') NOT NULL,
+    parent_group_id BIGINT,
+    display_title VARCHAR(255) NOT NULL,
+    author_name VARCHAR(255),
+    canonical_work_id INT NOT NULL,
+    summary_hq_source_work_id INT,
+    summary_300_source_work_id INT,
+    insight_source_work_id INT,
+    catchphrase_source_work_id INT,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    group_key VARCHAR(255),
+    classification_status ENUM('auto', 'review', 'manual') NOT NULL DEFAULT 'auto',
+    confidence DECIMAL(5,4),
+    manual_override TINYINT NOT NULL DEFAULT 0,
+    UNIQUE KEY uq_wg_group_key (group_key),
+    KEY idx_wg_parent (parent_group_id),
+    KEY idx_wg_canonical (canonical_work_id),
+    CONSTRAINT fk_wg_parent FOREIGN KEY (parent_group_id) REFERENCES work_groups (group_id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS work_group_members (
+    group_id BIGINT NOT NULL,
+    work_id INT NOT NULL,
+    member_role ENUM('primary', 'alt_edition', 'episode') NOT NULL,
+    sort_order INT NOT NULL DEFAULT 0,
+    episode_label VARCHAR(255),
+    PRIMARY KEY (group_id, work_id),
+    KEY idx_wgm_work (work_id),
+    CONSTRAINT fk_wgm_group FOREIGN KEY (group_id) REFERENCES work_groups (group_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS work_listing_state (
+    work_id INT NOT NULL PRIMARY KEY,
+    listing_policy ENUM('show_in_list', 'hide_alt_edition', 'under_series_parent') NOT NULL,
+    primary_group_id BIGINT,
+    edition_group_id BIGINT,
+    series_group_id BIGINT,
+    skip_summary_queue TINYINT(1) NOT NULL DEFAULT 0,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    KEY idx_wls_policy (listing_policy),
+    KEY idx_wls_skip (skip_summary_queue)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
