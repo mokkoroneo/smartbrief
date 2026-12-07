@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { theme } from '../theme';
 import { apiClient } from '../utils/apiClient';
 import { useToast } from '../contexts/ToastContext';
@@ -26,6 +26,31 @@ interface DashboardProps {
 
 // ★修正: 'authors' を除外。ダッシュボードは個人の動きとトレンドのみに集中する
 type ViewType = 'history' | 'ranking' | 'favorites';
+
+const TRANSLATION_SHELF_LIMIT = 6;
+const TRANSLATION_SHELF_PRIORITY = [66908, 66896, 66899, 66914, 66948, 66925, 66960, 66933];
+
+const selectTranslationShelf = (books: Book[]): Book[] => {
+  const booksWithCovers = books.filter(book => book.image_url?.trim());
+  const booksById = new Map(booksWithCovers.map(book => [book.id, book]));
+  const selected: Book[] = [];
+  const authors = new Set<string>();
+  const candidates = [
+    ...TRANSLATION_SHELF_PRIORITY.map(id => booksById.get(id)),
+    ...booksWithCovers,
+  ];
+
+  for (const book of candidates) {
+    if (!book) continue;
+    const author = book.authorName?.trim() ?? '';
+    if (authors.has(author)) continue;
+
+    selected.push(book);
+    authors.add(author);
+    if (selected.length === TRANSLATION_SHELF_LIMIT) break;
+  }
+  return selected;
+};
 
 // --- Sub-Components ---
 const BookCard: React.FC<{ book: Book; onClick: () => void }> = ({ book, onClick }) => {
@@ -65,6 +90,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onBookSelect, onUpgrade, onManage
   const [loading, setLoading] = useState(true);
   const [user, setUser] = useState<UserData | null>();
   const isUserPending = user === undefined;
+  const [translationShelf, setTranslationShelf] = useState<Book[] | null>(null);
   
   const [data, setData] = useState({
     history: [] as Book[],
@@ -115,6 +141,23 @@ const Dashboard: React.FC<DashboardProps> = ({ onBookSelect, onUpgrade, onManage
     loadAllInitialData();
     return () => { active = false; };
   }, [isLoggedIn, fetchData]);
+
+  useEffect(() => {
+    if (!isLoggedIn) return;
+    let active = true;
+
+    apiClient.get<Book[]>(
+      '/books/search?type=translation&limit=50&offset=0&sort=length_desc',
+      { logoutOnUnauthorized: false },
+    ).then(result => {
+      if (!active) return;
+      setTranslationShelf(result.ok && Array.isArray(result.data) ? selectTranslationShelf(result.data) : []);
+    }).catch(() => {
+      if (active) setTranslationShelf([]);
+    });
+
+    return () => { active = false; };
+  }, [isLoggedIn]);
 
   const activeContent = useMemo(() => {
     const info = {
@@ -214,6 +257,43 @@ const Dashboard: React.FC<DashboardProps> = ({ onBookSelect, onUpgrade, onManage
             <div style={styles.emptyContainer}><div style={styles.emptyIcon}>📚</div><p>{activeContent.empty}</p></div>
           )}
         </div>
+        {activeView === 'history' && (
+          <section aria-labelledby="translation-shelf-title" style={styles.translationShelf}>
+            <h3 id="translation-shelf-title" style={styles.shelfTitle}>海外名作・翻訳書架</h3>
+            <p style={styles.shelfDescription}>海外古典のあらすじ・考察に加え、日本語の翻訳本文（試し読み・全文リーダー）まで収録した書架です。</p>
+            <Link to="/search?type=translation" style={styles.shelfLink}>海外翻訳作品をすべて見る →</Link>
+
+            {(translationShelf === null || translationShelf.length > 0) && (
+              <div className="dashboard-translation-shelf" aria-busy={translationShelf === null}>
+                {translationShelf === null ? (
+                  <div aria-hidden="true" style={styles.shelfPlaceholder} />
+                ) : translationShelf.map(book => (
+                  <BookCard key={book.id} book={book} onClick={() => onBookSelect(book.id)} />
+                ))}
+              </div>
+            )}
+
+            <style>{`
+              .dashboard-translation-shelf {
+                display: grid;
+                grid-auto-flow: column;
+                grid-auto-columns: 148px;
+                gap: 16px;
+                padding: 6px 2px 10px;
+                margin-top: 12px;
+                overflow-x: auto;
+              }
+
+              @media (min-width: 1200px) {
+                .dashboard-translation-shelf {
+                  grid-auto-flow: row;
+                  grid-template-columns: repeat(${TRANSLATION_SHELF_LIMIT}, minmax(0, 1fr));
+                  overflow: visible;
+                }
+              }
+            `}</style>
+          </section>
+        )}
       </main>
     </div>
   );
@@ -254,6 +334,11 @@ const styles: Record<string, React.CSSProperties> = {
   pageTitle: { fontSize: '24px', margin: '0 0 5px 0', color: theme.colors.primary, fontWeight: 'bold', fontFamily: theme.fonts.heading },
   greeting: { fontSize: '13px', color: theme.colors.textSub, margin: 0 },
   contentArea: { paddingBottom: '20px' },
+  translationShelf: { borderTop: `1px solid ${theme.colors.border}`, paddingTop: '20px' },
+  shelfTitle: { fontFamily: theme.fonts.heading, fontSize: '20px', margin: '0 0 8px', color: theme.colors.primary },
+  shelfDescription: { fontSize: '14px', color: theme.colors.textSub, margin: '0 0 8px' },
+  shelfLink: { fontSize: '14px', color: theme.colors.primary },
+  shelfPlaceholder: { aspectRatio: '2 / 3', minHeight: '180px' },
   bookGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: '20px' },
   bookGridMobile: { gridTemplateColumns: 'repeat(auto-fill, minmax(110px, 1fr))', gap: '15px' },
   bookCard: { position: 'relative', borderRadius: '4px', boxShadow: '0 4px 10px rgba(0,0,0,0.1)', cursor: 'pointer', transition: 'transform 0.3s ease', overflow: 'hidden', aspectRatio: '2 / 3', backgroundColor: '#2b2222' },
