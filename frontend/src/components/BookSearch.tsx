@@ -216,7 +216,11 @@ const BookSearch: React.FC<BookSearchProps> = ({ onBookSelect }) => {
   const { showToast } = useToast();
   const { logout } = useAuthStore(); 
   
-  const [query, setQuery] = useState('');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = searchParams.get('type') === 'translation' ? 'translation' : 'all';
+  const [query, setQuery] = useState(() =>
+    activeTab === 'all' && searchParams.get('genre') ? '' : searchParams.get('q') || ''
+  );
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [books, setBooks] = useState<Book[]>([]);
@@ -227,14 +231,13 @@ const BookSearch: React.FC<BookSearchProps> = ({ onBookSelect }) => {
   const [hasMore, setHasMore] = useState(true);
   const [currentSearchType, setCurrentSearchType] = useState<string | null>(null); 
   const [lastSearchWord, setLastSearchWord] = useState('');
-  const [activeTab, setActiveTab] = useState('all'); 
   const [rankingBooks, setRankingBooks] = useState<Book[] | null>(null);
 
   const [searchMode, setSearchMode] = useState<'keyword' | 'ai'>('keyword');
   const [resultMode, setResultMode] = useState(searchMode);
 
   const LIMIT = 50; 
-  const [searchParams] = useSearchParams(); 
+  const previousUrlQuery = useRef<string | null>(null);
   
   const rankingScrollRef = useRef<HTMLDivElement | null>(null);
   const authorScrollRef = useRef<HTMLDivElement | null>(null);
@@ -291,7 +294,7 @@ const BookSearch: React.FC<BookSearchProps> = ({ onBookSelect }) => {
         });
       } else {
         setBooks(data);
-        setResultMode(searchMode);
+        setResultMode(type === 'translation' ? 'keyword' : searchMode);
       }
 
       setHasMore(data.length === LIMIT);
@@ -310,19 +313,19 @@ const BookSearch: React.FC<BookSearchProps> = ({ onBookSelect }) => {
     if (!searchWord || !searchWord.trim()) return;
     setQuery(searchWord);
     setSuggestions([]); setShowSuggestions(false);
-    setActiveTab('all');
-    
+    if (activeTab === 'translation') {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('type');
+      nextParams.delete('genre');
+      nextParams.set('q', searchWord);
+      setSearchParams(nextParams, { replace: true });
+      return;
+    }
+
     const type = searchMode === 'ai' ? 'ai' : 'text';
     fetchBooks(type, searchWord, 0, false);
     
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const executeGenreSearch = (genreWord: string) => {
-    if (!genreWord) return;
-    setQuery(''); setSuggestions([]); setShowSuggestions(false);
-    setActiveTab('all'); 
-    fetchBooks('genre', genreWord, 0, false);
   };
 
   const stopUpdatingResults = () => {
@@ -332,14 +335,17 @@ const BookSearch: React.FC<BookSearchProps> = ({ onBookSelect }) => {
     setHasMore(false);
   };
 
-  const handleTabChange = (tab: string) => {
-    setActiveTab(tab);
+  const handleTabChange = (tab: 'all' | 'translation') => {
+    if (tab === activeTab) return;
+
+    const nextParams = new URLSearchParams(searchParams);
     if (tab === 'translation') {
-        setQuery('');
-        fetchBooks('translation', null, 0, false);
+      nextParams.set('type', 'translation');
+      nextParams.delete('genre');
     } else {
-        stopUpdatingResults();
+      nextParams.delete('type');
     }
+    setSearchParams(nextParams, { replace: true });
   };
 
   const handleModeChange = (mode: 'keyword' | 'ai') => {
@@ -358,11 +364,38 @@ const BookSearch: React.FC<BookSearchProps> = ({ onBookSelect }) => {
 
   useEffect(() => {
     const genreQuery = searchParams.get('genre');
-    const textQuery = searchParams.get('q');
-    if (genreQuery) executeGenreSearch(genreQuery);
-    else if (textQuery) executeSearch(textQuery);
+    if (activeTab === 'translation' && searchParams.has('genre')) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('genre');
+      setSearchParams(nextParams, { replace: true });
+      return;
+    }
+
+    const urlQuery = searchParams.get('q');
+    const textQuery = (activeTab === 'all' && genreQuery) || !urlQuery?.trim() ? null : urlQuery;
+    if (textQuery !== previousUrlQuery.current || (activeTab === 'all' && genreQuery)) {
+      setQuery(textQuery || '');
+    }
+    previousUrlQuery.current = textQuery;
+    setSuggestions([]);
+    setShowSuggestions(false);
+
+    if (activeTab === 'translation') {
+      fetchBooks('translation', null, 0);
+    } else if (genreQuery) {
+      fetchBooks('genre', genreQuery, 0);
+    } else if (textQuery) {
+      fetchBooks(searchMode === 'ai' ? 'ai' : 'text', textQuery, 0);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      stopUpdatingResults();
+      setBooks([]);
+      setCurrentSearchType(null);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
+
+  const resultsMatchTab = (currentSearchType === 'translation') === (activeTab === 'translation');
 
   const handleSearchSubmit = (e: React.FormEvent) => { e.preventDefault(); executeSearch(query); };
 
@@ -482,7 +515,7 @@ const BookSearch: React.FC<BookSearchProps> = ({ onBookSelect }) => {
       {error && <p style={styles.error}>{error}</p>}
 
       <div aria-busy={pendingRequest !== null} style={{marginBottom: '40px'}}>
-        {books.length > 0 ? (
+        {resultsMatchTab && books.length > 0 ? (
           <>
             <div style={resultMode === 'ai' ? styles.richGrid : styles.grid}>
               {books.map((book, i) => (
@@ -498,7 +531,7 @@ const BookSearch: React.FC<BookSearchProps> = ({ onBookSelect }) => {
             )}
           </>
         ) : ( 
-          pendingRequest !== 'search' && currentSearchType && !error && (
+          resultsMatchTab && pendingRequest !== 'search' && currentSearchType && !error && (
             <div style={styles.emptyState}>
               <div style={{fontSize: '48px', marginBottom: '10px'}}>🤔</div>
               <p style={styles.noResult}>本が見つかりませんでした</p>
