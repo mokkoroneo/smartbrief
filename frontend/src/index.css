@@ -40,3 +40,9 @@ a:hover {
 ::-webkit-scrollbar-thumb:hover {
   background: #a0aec0; 
 }
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
