@@ -55,6 +55,7 @@ const selectTranslationShelf = (books: Book[]): Book[] => {
 // --- Sub-Components ---
 const BookCard: React.FC<{ book: Book; onClick: () => void }> = ({ book, onClick }) => {
   const [isHovered, setIsHovered] = useState(false);
+  const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
   return (
     <div
       style={{ ...styles.bookCard, ...(isHovered ? styles.bookCardHover : {}) }}
@@ -63,8 +64,8 @@ const BookCard: React.FC<{ book: Book; onClick: () => void }> = ({ book, onClick
       onMouseLeave={() => setIsHovered(false)}
     >
       <div style={styles.bookCover}>
-        {book.image_url ? (
-          <img src={book.image_url} alt={book.title} style={{ ...styles.bookImage, ...(isHovered ? styles.bookImageHover : {}) }} />
+        {book.image_url && failedImageUrl !== book.image_url ? (
+          <img src={book.image_url} alt={book.title} onError={() => setFailedImageUrl(book.image_url ?? null)} style={{ ...styles.bookImage, ...(isHovered ? styles.bookImageHover : {}) }} />
         ) : (
           <div style={styles.noImageCover}><span style={{ fontSize: '32px' }}>📖</span></div>
         )}

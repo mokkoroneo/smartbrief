@@ -100,6 +100,7 @@ const getCoverColor = (id: number) => {
 // --- 通常のカード ---
 const BookCardItem: React.FC<BookCardItemProps> = ({ book, onClick, index, isRanking = false }) => {
   const [isHovered, setIsHovered] = useState(false);
+  const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
 
   const cardStyle = {
     ...styles.bookCard,
@@ -117,8 +118,8 @@ const BookCardItem: React.FC<BookCardItemProps> = ({ book, onClick, index, isRan
       {isRanking && <div style={styles.rankBadge}>{index + 1}</div>}
 
       <div style={styles.bookCover}>
-         {book.image_url ? (
-           <img src={book.image_url} alt={book.title} style={{...styles.bookImage, ...(isHovered ? styles.bookImageHover : {})}} />
+         {book.image_url && failedImageUrl !== book.image_url ? (
+           <img src={book.image_url} alt={book.title} onError={() => setFailedImageUrl(book.image_url ?? null)} style={{...styles.bookImage, ...(isHovered ? styles.bookImageHover : {})}} />
          ) : (
            <div style={{...styles.noImageCover, background: `linear-gradient(135deg, ${getCoverColor(book.id)} 0%, #fff 150%)`}}>
              <span style={{fontSize: isRanking ? '24px' : '40px'}}>📖</span>
@@ -139,6 +140,7 @@ const BookCardItem: React.FC<BookCardItemProps> = ({ book, onClick, index, isRan
 // ✅ 最終形態：AIの推薦理由を最優先で表示するリッチカード
 const RichBookCardItem: React.FC<BookCardItemProps> = ({ book, onClick }) => {
   const [isHovered, setIsHovered] = useState(false);
+  const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
 
   // ★ AIの理由があればそれを採用。なければ既存のキャッチコピー等にフォールバック。
   const description = book.aiReason 
@@ -156,8 +158,8 @@ const RichBookCardItem: React.FC<BookCardItemProps> = ({ book, onClick }) => {
       onMouseLeave={() => setIsHovered(false)}
     >
       <div style={styles.richCover}>
-         {book.image_url ? (
-           <img src={book.image_url} alt={book.title} style={styles.bookImage} />
+         {book.image_url && failedImageUrl !== book.image_url ? (
+           <img src={book.image_url} alt={book.title} onError={() => setFailedImageUrl(book.image_url ?? null)} style={styles.bookImage} />
          ) : (
            <div style={{...styles.noImageCover, background: `linear-gradient(135deg, ${getCoverColor(book.id)} 0%, #fff 150%)`}}>
              <span style={{fontSize: '32px'}}>📖</span>
