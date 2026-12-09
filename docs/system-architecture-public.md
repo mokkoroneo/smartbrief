@@ -1,25 +1,26 @@
 # SmartBrief System Architecture (Public Overview)
 
-**Version:** 2.1
-**Last Updated:** 2026-11
-**Status:** Production Ready
+**Version:** 2.2
+**Last Updated:** 2026-12
+**Status:** Production (Continuous Improvement)
 
 > **Note**
-> 本ドキュメントは、**SmartBrief（AI要約・翻訳SaaSプラットフォーム）** の技術アーキテクチャ概要です。
-> 商用運用を前提とした**セキュリティ設計（Zero Trust / HSTS）**、**決済基盤（Stripe）**、および **複合AIパイプライン** の実装詳細について記述します。
+> 本ドキュメントは、**SmartBrief（AI要約・翻訳読書プラットフォーム）** の技術アーキテクチャ概要です。
+> 本番運用における**セキュリティ設計（Zero Trust / TLS・HSTS / CSP）**、**決済基盤（Stripe連携実装済み・有料プラン提供準備中）**、および **コンテンツ生産・AI検索パイプライン** の設計について記述します。
 
 ---
 
 ## 1. システム概要 (System Overview)
 
-SmartBrief は、青空文庫および海外のパブリックドメイン作品を、現代の忙しいユーザー向けに再構築する **時短読書プラットフォーム** です。
-完全非同期のバックエンド、マイクロサービス化されたAIバッチ、そして堅牢な決済・認証基盤を組み合わせ、**「読み放題SaaS」** として構築されています。
+SmartBrief は、青空文庫および海外のパブリックドメイン古典を、AI要約・翻訳・意味検索で読める形に再編集した **個人開発の読書プラットフォーム** です。
+非同期I/Oバックエンド、Go製のAI検索マイクロサービス、検証ゲートを備えたコンテンツ生産パイプライン、および決済・認証基盤を組み合わせて構築しています（※サブスクリプション決済基盤は実装済みですが、正式な有料プラン提供は現在準備中です）。
 
 ### 主な技術特性
-- **High Performance:** Spring WebFlux (Non-blocking I/O) による高並列処理
-- **Secure by Design:** Cloudflare Zero Trust によるオリジン遮蔽と、多層防御アーキテクチャ
-- **Automated Operations:** n8n を中核とした、コンテンツ生成からメール配信までの完全自動化
-- **Reliable Payment:** Stripe Webhook の冪等性を担保したサブスクリプション管理
+- **High Performance:** Spring WebFlux (Non-blocking I/O) と Go 並列推論による応答性の確保
+- **Curated Catalog UX:** 青空文庫の別版・連載の束ね表示や海外古典の専用書架により、一覧の重複を抑えて本文リーダーまで一貫して辿れる書架設計
+- **Secure by Design:** Cloudflare Zero Trust によるオリジン遮蔽と、HttpOnly Cookie・CSP による多層防御
+- **Separated Content Pipeline:** n8n オーケストレーション、Rust製前処理サービス（`text-prep`）、検証ゲートを分離したコンテンツ生産と非同期メール連携
+- **Idempotent Payment Foundation:** Stripe Webhook の冪等性を担保したサブスクリプション基盤（提供準備中）
 
 ---
 
@@ -34,42 +35,34 @@ graph TD
     %% アクセス層
     User((User)) -->|HTTPS / TLS 1.3| CF[Cloudflare Edge]
     CF -->|Zero Trust Tunnel| FE[React Frontend]
-    User -->|LINE Messaging| LINE[LINE Bot]
-    
-    FE -->|REST API / JWT| BE[Spring Boot API]
-    
-    %% 外部連携 & マイクロサービス
-    LINE -->|Webhook| n8n_bot["n8n (LINE Handler)"]
-    n8n_bot -->|Internal API| BE
-    
+    FE -->|REST API / HttpOnly Cookie| BE[Spring Boot API]
+
     %% アプリケーションコア
     subgraph "Application Core (Docker)"
         BE -->|Async R2DBC| MySQL[("MySQL 8.0")]
         BE -->|Subscription Logic| Stripe[Stripe API]
 
         BE -->|Vector Search| SearchAPI[Go Search API]
-
         SearchAPI -->|Embedding| Ollama[Ollama / mxbai-embed-large]
-
         SearchAPI -->|Vector Store| Qdrant[(Qdrant Vector DB)]
-
         SearchAPI -->|Reasoning| Groq[Groq / Llama 3.1]
+
         BE -->|Async Mail Request| n8n_mail["n8n (Email Service)"]
         n8n_mail -->|OAuth2| Gmail[Gmail API]
     end
-    
-    %% コンテンツ生成ファクトリー
-    subgraph "Content Factory (n8n Pipeline)"
-        n8n_batch[n8n Batch Workflow] -->|1. Fetch| Gutenberg[Project Gutenberg]
-        n8n_batch -->|2. Translate| Vertex["Google Vertex AI<br/>(Gemini 4)"]
-        n8n_batch -->|3. Summarize| OpenAI["OpenAI API<br/>(GPT-5.6 Luna)"]
-        n8n_batch -->|4. Upsert| MySQL
+
+    %% コンテンツ生産パイプライン
+    subgraph "Content Production Pipeline"
+        n8n_batch[n8n Orchestrator] -->|1. Fetch & Deduplicate| Sources[青空文庫 / Project Gutenberg]
+        n8n_batch -->|2. Deterministic Prep| TextPrep["Rust text-prep<br/>(HTTP Sidecar)"]
+        n8n_batch -->|3. Summarize / Translate| LLMs["Local & Cloud LLMs"]
+        n8n_batch -->|4. Validate & Upsert| MySQL
     end
 
     classDef container fill:#e1f5fe,stroke:#01579b,stroke-width:2px;
     classDef external fill:#fff3e0,stroke:#ff6f00,stroke-width:2px;
-    class FE,BE,n8n_bot,n8n_mail,n8n_batch,MySQL,SearchAPI,Qdrant,Ollama container;
-    class User,Stripe,Gutenberg,Vertex,OpenAI,LINE,Gmail,CF,Groq external;
+    class FE,BE,n8n_mail,n8n_batch,TextPrep,MySQL,SearchAPI,Qdrant,Ollama container;
+    class User,Stripe,Sources,LLMs,Gmail,CF,Groq external;
 ```
 
 ---
@@ -79,28 +72,30 @@ graph TD
 **Tech Stack:** Java 21, Spring Boot 4.1 (WebFlux), Spring Security, R2DBC
 
 ### 3.1 リアクティブ・アーキテクチャ (High Performance)
-I/O待ち（DBアクセス、外部APIコール）が頻発するSaaSの特性を考慮し、スレッドをブロックしない **Non-blocking I/O** アーキテクチャを採用しています。これにより、最小限のリソースで大量の同時リクエストを処理可能です。
+I/O待ち（DBアクセス、外部APIコール）が頻発する読書・AI検索サービスの特性を考慮し、スレッドをブロックしない **Non-blocking I/O** アーキテクチャを採用しています。これにより、最小限のリソースで大量の同時リクエストを処理可能です。
 
 ### 3.2 認証・認可 (Identity & Access Management)
 - **Stateless Authentication:**
-  - JWT (JSON Web Token) を採用し、セッションサーバーに依存しないスケーラブルな認証基盤を構築。
+  - JWT (JSON Web Token) を採用し、HttpOnly Cookie（`Secure` / `SameSite=Lax`）で管理するステートレスな認証基盤を構築。
 - **Robust Verification Flow:**
   - 仮登録 → 認証トークン発行 → メール到達確認（Verify） → 本登録 の厳格なフローを実装。
   - `is_verified` フラグによるログイン制御と、トークン有効期限管理により不正アカウントを排除。
 - **Role-Based Access Control (RBAC):**
-  - エンドポイントレベルで `FREE` / `PREMIUM` の権限を厳密に分離。
+  - エンドポイントレベルで `FREE` / `PREMIUM` の権限分離を実装（正式な有料プラン提供は準備中）。
   - API Gateway 層（Spring Security）で認証不要パス（Webhook等）と認証必須パスをホワイトリスト形式で管理。
 
 ### 3.3 データモデル設計 (Data Modeling)
 **Spring Data R2DBC** を用いた非同期データアクセス層を構築。
 
 - **User:** 認証情報、サブスクリプション状態、Stripe Customer ID に加え、無料会員の「本日分の閲覧回数」（`daily_view_count` / `last_view_date`）を条件付きアトミック UPDATE で一元管理。
-- **Work:** 翻訳本文、要約（Short/Long）、メタデータを格納。
+- **Work:** 翻訳本文（完訳・超訳）、要約・考察メタデータ、作品・作者ポストカード画像参照を格納。青空文庫の底本・表記違いや連載各話については、出典を保持したまま代表作品へ束ねて提示するための関連情報を管理。
 - **UserBookHistory:**
   - ユーザーごとの閲覧履歴を管理（日次カウンター更新と同一トランザクションで記録）。
   - **重複排除ロジック:** 直近60秒以内の同一書籍への連続アクセス時は閲覧回数の消費・履歴記録をスキップし、閲覧権限の不正消費を防止。
 
 ### 3.4 決済・サブスクリプション連携 (Payment Integration)
+※ 決済・契約管理基盤は実装済みですが、正式な有料プランの提供は現在準備中です。
+
 - **Stripe Integration:**
   - Checkout Session によるセキュアなカード情報入力。
   - Billing Portal によるユーザー主導の契約変更・解約フロー。
@@ -114,12 +109,14 @@ I/O待ち（DBアクセス、外部APIコール）が頻発するSaaSの特性�
 
 **Tech Stack:** React 19, TypeScript 5.9, React Router v7, Zustand 5, Vite (rolldown-vite), CSS（global）+ theme.ts
 
-### 4.1 UX Optimization
-- **Optimistic UI:** データのロード完了を待たずにスケルトンスクリーンを表示し、体感速度を向上。
-- **Parallel Data Fetching:** ダッシュボード表示時に「ランキング」「新着」「履歴」のAPIを並列リクエスト（`Promise.all`）し、初期描画時間を短縮。
-- **Premium Upsell UI:**
-  - 無料会員が制限（10回）に達した際、専用のモーダルへ誘導。
-  - 詳細画面では、テキストの一部をグラデーションで隠す「ティーザーUI」により、課金転換率（CVR）向上を狙った設計。
+### 4.1 UX & 書架表示の最適化
+- **Optimistic UI:** データのロード完了を待たずにスケルトンスクリーンを表示し、体感待ち時間を軽減。
+- **Parallel Data Fetching:** ダッシュボード表示時に「ランキング」「新着」「履歴」等のAPIを並列リクエスト（`Promise.all`）し、初期描画時間を短縮。
+- **書架整理と読書導線:**
+  - 青空文庫の別版・連載を代表カード1件へ集約して一覧の重複を抑え、海外翻訳作品へ直接進める「海外名作・翻訳書架」や3Dページフリップリーダーを提供。
+  - 作品・作者ごとのポストカード画像は WebP 形式で CDN 配信し、画像欠損時のフォールバックと共有用 OGP メタ情報を整備。
+- **Access Control & Preview UI（有料プラン準備中）:**
+  - 無料会員の1日あたり閲覧上限（10回）到達時には案内付きロック画面を表示し、詳細画面では本文の一部をグラデーション表示するプレビュー（ティーザー）UIをアクセス制御機能として実装済み。
 
 ### 4.2 API / 通知の統一 (Consistency)
 
@@ -129,27 +126,26 @@ I/O待ち（DBアクセス、外部APIコール）が頻発するSaaSの特性�
 - **状態同期:** 認証状態は `/api/v1/auth/me` の応答に基づいて `authStore` 上のユーザー情報のみを更新し、画面遷移時の不整合を抑止。
 
 ### 4.3 Security Implementation
-- **XSS対策:** React の自動エスケープ機構に加え、フロントエンド配信層（Nginx）の Content Security Policy (CSP: `default-src 'self'; script-src 'self'` を軸に、Google Fonts および `https://assets.smartbrief.jp` の画像のみ許可) でスクリプト実行元を厳密に制限。
+- **XSS対策:** React の自動エスケープ機構に加え、フロントエンド配信層（Nginx）で自ドメインを軸に、必要な外部フォント・画像配信・アクセス解析のみ許可する Content Security Policy (CSP) を適用し、スクリプト実行元を制限。
 - **機密情報の保護:** LocalStorage にはパスワードや JWT 等の機密情報を保存せず、認証トークンは HttpOnly Cookie で管理。
 
 ---
 
-## 5. オートメーション & AIパイプライン (Automation)
+## 5. コンテンツ生産 & 非同期連携パイプライン (Content & Workflow Pipeline)
 
-**Tech Stack:** n8n, Google Vertex AI, OpenAI API
+**Tech Stack:** n8n, Rust (`text-prep`), Local & Cloud LLMs, Gmail API (OAuth2)
 
-### 5.1 コンテンツ・ファクトリー (Content Factory)
-手動運用ゼロを目指し、n8n をオーケストレーターとして以下のバッチ処理を定期実行しています。
+### 5.1 コンテンツ生産パイプライン (Content Production Pipeline)
+作品の取り込み・整形・生成・品質検証は、n8n をオーケストレーション層として各工程の責務を分離しています。
 
-1. **Source Acquisition:** Project Gutenberg / 青空文庫からパブリックドメイン作品を自動収集。
-2. **Context-Aware Translation:** 長文脈に強い **Gemini 4 (Vertex AI)** を使用し、作品全体のトーンを維持した自然な翻訳を実行。
-3. **Summarization:** **GPT-5.6 Luna** により、3段階（キャッチコピー・要約・解説）のメタデータを生成。
-4. **Data Upsert:** 生成結果を MySQL に格納し、即座にフロントエンドへ反映。
+1. **Candidate Selection & Deduplication:** 青空文庫および Project Gutenberg 等のパブリックドメイン作品を候補化し、既存蔵書との重複を除外して取り込み対象を選定。
+2. **Deterministic Preprocessing (`text-prep`):** ルビや注記処理など決定論的なテキスト整形は、Rust製の前処理サービス（`text-prep` HTTPサイドカー）へ切り出し、LLMによる生成処理と責務を分離。
+3. **Hybrid AI Generation:** 要約・考察・翻訳（作品長に応じた完訳／超訳の切り替え）は、コストと処理特性に応じてローカル実行環境とクラウドAIを使い分けて実行。青空文庫の要約は標準プロンプトと優先度付きバッチで段階的に品質改善・更新し、全件を無差別に再生成しない運用を採用。
+4. **Validation Gate & Upsert:** 生成結果はそのまま公開せず、スキーマ・見出し構造・長文生成特有の末尾欠落などを検証してから MySQL へ格納。
 
 ### 5.2 疎結合なメッセージング (Decoupled Messaging)
-メール配信やLINE通知などの「副作用」を伴う処理は、メインのAPIサーバーから切り離し、n8n の Webhook へオフロード。
-- **Gmail API (OAuth2)**: バックエンドからのHTTPリクエストをトリガーに、認証メールやパスワードリセットメールを即時配信。
-- **LINE Messaging API**: ユーザーの操作（検索、ID連携）に対し、非同期で応答メッセージを生成・送信。
+メール配信などの外部通信を伴う副作用処理は、メインのAPIサーバーから切り離し、n8n の Webhook へオフロードしています。
+- **Gmail API (OAuth2):** バックエンドからのHTTPリクエストをトリガーに、認証メールやパスワードリセットメールを非同期配信。
 
 ---
 
@@ -163,14 +159,14 @@ I/O待ち（DBアクセス、外部APIコール）が頻発するSaaSの特性�
   - Cloudflare エッジ経由のトラフィックのみを許可し、DDoS攻撃やポートスキャンを無効化。
 
 ### 6.2 通信セキュリティ
-- **Qualys SSL Labs A+ Rating:**
-  - **TLS 1.3** の強制および、脆弱な暗号スイートの排除。
-  - **HSTS (HTTP Strict Transport Security)** ヘッダ（max-age=6ヶ月）の付与により、中間者攻撃を防止。
+- **TLS 1.3 & HSTS:**
+  - Cloudflare エッジにおける **TLS 1.3** の適用。
+  - **HSTS (HTTP Strict Transport Security)** ヘッダの付与による HTTPS 通信の強制とダウングレード攻撃の抑止。
 
 ### 6.3 アプリケーションセキュリティ
 - **Environment Isolation:** APIキーやDBパスワードはすべて環境変数（`.env`）で注入し、コードベースから完全に分離。
 - **Security Headers:**
-  - `Content-Security-Policy`: XSS対策（`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https://assets.smartbrief.jp; connect-src 'self'; frame-ancestors 'self'`）
+  - `Content-Security-Policy`: 自ドメインを軸に、必要な外部フォント・画像配信・アクセス解析のみ許可するCSPを適用（XSS対策）
   - `X-Content-Type-Options: nosniff`: MIMEスニフィング防止
   - `X-Frame-Options: SAMEORIGIN`: クリックジャッキング防止
 
@@ -180,11 +176,12 @@ I/O待ち（DBアクセス、外部APIコール）が頻発するSaaSの特性�
 
 ---
 
-### 付録: 開発・運用環境
+### 付録: 開発・運用と品質ゲート
 
-- **Repository:** GitHub (Feature Branch Flow)
-- **Deployment:** Docker Compose による手動デプロイ（GitHub Actions による CI/CD 自動化は今後の課題）
-- **Monitoring:** Cloudflare Analytics, Docker Container Logs
+- **Development Process:** 設計・実装・監査の役割を分離し、作業範囲・不変条件・検証条件を明文化したタスク仕様書（ブリーフ）単位で変更を管理
+- **CI & Vulnerability Gate:** GitHub Actions による自動検証（テスト・静的解析・ビルド・脆弱性ゲート）を運用。新規CVE検出時は機能変更PRと分離して修正し、ロックファイルの手編集合成を禁止
+- **Deployment:** マージ工程と本番反映を分離し、安全確認を伴う Docker Compose 手動デプロイで運用
+- **Monitoring:** Better Stack による外形監視と Discord 通知、Cloudflare Analytics、Docker Container Logs
 
 ---
 
