@@ -7,6 +7,7 @@ from pathlib import Path
 import extract_de
 import extract_fr
 import extract_ru
+from archive import replay_inputs
 from extract import pinned, validate_body
 from mediawiki import load_json, require, sha256
 
@@ -51,26 +52,37 @@ def extract(manifest, root_responses, index_responses, page_responses, rendered=
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", required=True, type=Path)
-    parser.add_argument("--root-response", required=True, type=Path, action="append")
-    parser.add_argument("--index-response", required=True, type=Path, action="append")
-    parser.add_argument("--page-response", required=True, type=Path, action="append")
+    parser.add_argument("--manifest", required=True, help="local file or archive-relative POSIX path")
+    parser.add_argument("--archive-root", type=Path)
+    parser.add_argument("--root-response", type=Path, action="append")
+    parser.add_argument("--index-response", type=Path, action="append")
+    parser.add_argument("--page-response", type=Path, action="append")
     parser.add_argument("--render-response", type=Path)
     parser.add_argument("--output", required=True, type=Path, help="new output directory")
     args = parser.parse_args(argv)
+    queries = (args.root_response, args.index_response, args.page_response)
+    if args.archive_root:
+        if any(queries) or args.render_response:
+            parser.error("--archive-root uses responses from the archive manifest")
+    elif not all(queries):
+        parser.error("provide root, index and page responses, or use --archive-root")
     try:
         args.output.mkdir()
     except OSError as error:
         parser.exit(2, f"{error}\n")
     evidence = {"status": "quarantined"}
     try:
-        manifest = load_json(args.manifest)
+        if args.archive_root:
+            manifest, inputs = replay_inputs(args.archive_root, args.manifest)
+        else:
+            manifest = load_json(Path(args.manifest))
+            inputs = [[load_json(p) for p in paths] for paths in queries]
+            inputs.append(load_json(args.render_response)["parse"] if args.render_response else None)
         evidence["language"] = manifest["language"]
         evidence["root"] = manifest["root"]
-        raw, evidence = extract(manifest, [load_json(p) for p in args.root_response],
-                                [load_json(p) for p in args.index_response],
-                                [load_json(p) for p in args.page_response],
-                                load_json(args.render_response)["parse"] if args.render_response else None)
+        raw, evidence = extract(manifest, *inputs)
+        if args.archive_root:
+            evidence["archive_manifest"] = args.manifest
         (args.output / "source.txt").write_bytes(raw)
     except (ValueError, KeyError, TypeError, OSError) as error:
         evidence["status"] = "quarantined"

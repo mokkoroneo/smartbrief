@@ -15,8 +15,16 @@ python -B tools/wikisource-intake/cli.py --manifest pins.json --root-response ro
 ## オフライン試験
 
 ```powershell
-$env:WIKISOURCE_FIXTURE_ROOT = (Resolve-Path ..).Path
+$env:WIKISOURCE_ARCHIVE_ROOT = 'C:\n8n_data\aozora_data\wikisource_artifacts'
 python -B -m unittest discover -s tools/wikisource-intake -v
 ```
 
-`WIKISOURCE_FIXTURE_ROOT` は仏・独の PoC と露語採用 PoC の各ディレクトリの親を指す。露語の生応答は既定の `$env:TEMP\wikisource-ru-poc3-20261212`、または `WIKISOURCE_RU_CACHE` の指定先を参照する。この環境変数 `WIKISOURCE_FIXTURE_ROOT` を省略した場合、保存応答を使う3件の回帰はスキップされる。
+`WIKISOURCE_ARCHIVE_ROOT` 未設定時は固定回帰3件をスキップする。固定回帰はアーカイブのマニフェストと保存応答から抽出し、保存原文オブジェクトにも照合する。
+
+単体の再抽出はアーカイブルートと POSIX 形式の相対マニフェストパスを指定する。
+
+```powershell
+python -B tools/wikisource-intake/cli.py --archive-root $env:WIKISOURCE_ARCHIVE_ROOT --manifest works/wikisource-fr/4122169/13341551/manifest.json --output fr-extracted
+```
+
+初回移行の入力指定は `python -B tools/wikisource-intake/migrate_archive.py --help` を参照。移行時は対象原文・生応答・参照証跡のハッシュを前後で確認する。アーカイブの既存ファイルは同じ内容なら再利用し、内容が異なる場合は中断する。訂正版は別のrevisionで追加する。
