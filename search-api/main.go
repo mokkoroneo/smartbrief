@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -185,6 +186,30 @@ func newQdrantClient() (pb.QdrantClient, *grpc.ClientConn, error) {
 	return pb.NewQdrantClient(conn), conn, err
 }
 
+func runIndexCommand(args []string) error {
+	if len(args) != 2 || args[0] != "index-work" {
+		return fmt.Errorf("usage: search-api index-work <work-id>")
+	}
+	workID, err := strconv.ParseUint(args[1], 10, 31)
+	if err != nil || workID == 0 {
+		return fmt.Errorf("work-id must be a positive 32-bit integer")
+	}
+
+	_, conn, err := newQdrantClient()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	if err := indexWork(ctx, pb.NewPointsClient(conn), workID); err != nil {
+		return err
+	}
+	log.Printf("Indexed work %d", workID)
+	return nil
+}
+
 // --- Main HTTP Handlers ---
 
 func main() {
@@ -194,6 +219,13 @@ func main() {
 		log.Fatalf("❌ DB connection failed: %v", err)
 	}
 	db.SetMaxOpenConns(25)
+
+	if len(os.Args) > 1 {
+		if err := runIndexCommand(os.Args[1:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 
 	log.Println("✅ Search API starting on :8081")
 

@@ -12,13 +12,25 @@ import (
 
 const vectorResultLimit = 10
 
+const publishedTranslationSQL = `(listing.listing_policy = 'show_in_list'
+	AND w.is_hq = 1 AND w.body_text_len > 0)`
+
 // Load live listing rules so old Qdrant points and changes to manual groups take effect at search time.
 const searchListingSQL = `
-SELECT listing.work_id, listing.listing_policy, series.canonical_work_id,
+SELECT listing.work_id,
+       CASE WHEN w.category = 'TRANSLATION' AND NOT COALESCE(` + publishedTranslationSQL + `, FALSE)
+            THEN 'hide_alt_edition' ELSE COALESCE(listing.listing_policy, 'show_in_list') END,
+       series.canonical_work_id,
        series_work.title, series_work.author_name
 FROM work_listing_state listing
+LEFT JOIN works w ON w.work_id = listing.work_id
 LEFT JOIN work_groups series ON series.group_id = listing.series_group_id
-LEFT JOIN works series_work ON series_work.work_id = series.canonical_work_id`
+LEFT JOIN works series_work ON series_work.work_id = series.canonical_work_id
+UNION ALL
+SELECT w.work_id, 'hide_alt_edition', NULL, NULL, NULL
+FROM works w
+LEFT JOIN work_listing_state listing ON listing.work_id = w.work_id
+WHERE w.category = 'TRANSLATION' AND listing.work_id IS NULL`
 
 type searchListing struct {
 	excluded                 []*pb.PointId
@@ -114,10 +126,12 @@ func searchDistinct(ctx context.Context, points pb.PointsClient, vector []float3
 	return hits, nil
 }
 
-const indexWorksSQL = `
-SELECT w.work_id, w.title, COALESCE(w.author_name, ''), w.full_text,
-       COALESCE(NULLIF(REGEXP_REPLACE(s300.summary_300, '^[[:space:]　]+|[[:space:]　]+$', ''), ''),
-                representative.summary_300, '') AS edition_summary,
+const indexEligibleWorksSQL = `
+SELECT w.work_id, w.title, COALESCE(w.author_name, ''),
+       CASE WHEN w.category = 'TRANSLATION' THEN w.summary_short ELSE w.full_text END,
+       CASE WHEN w.category = 'TRANSLATION' THEN '' ELSE
+           COALESCE(NULLIF(REGEXP_REPLACE(s300.summary_300, '^[[:space:]　]+|[[:space:]　]+$', ''), ''),
+                    representative.summary_300, '') END AS edition_summary,
        COALESCE(listing.listing_policy, 'show_in_list'),
        CASE WHEN listing.listing_policy = 'under_series_parent' THEN COALESCE(series.canonical_work_id, w.work_id)
             ELSE w.work_id END AS display_work_id
@@ -127,9 +141,32 @@ LEFT JOIN work_groups series ON series.group_id = listing.series_group_id
 LEFT JOIN work_groups edition ON edition.group_id = listing.edition_group_id
 LEFT JOIN works representative ON representative.work_id = edition.canonical_work_id
 LEFT JOIN works s300 ON s300.work_id = edition.summary_300_source_work_id
-WHERE w.full_text_len > ? AND w.work_id > ?
+WHERE w.full_text_len > ?
   AND (listing.work_id IS NULL OR listing.listing_policy IN ('show_in_list', 'under_series_parent'))
-ORDER BY w.work_id ASC LIMIT 100`
+  AND (COALESCE(w.category, '') <> 'TRANSLATION' OR
+       (` + publishedTranslationSQL + ` AND NULLIF(TRIM(w.summary_short), '') IS NOT NULL))`
+
+const indexWorksSQL = indexEligibleWorksSQL + " AND w.work_id > ? ORDER BY w.work_id ASC LIMIT 100"
+
+func indexWork(ctx context.Context, points pb.PointsClient, workID uint64) error {
+	rows, err := db.QueryContext(ctx, indexEligibleWorksSQL+" AND w.work_id = ?", MinTextLength, workID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	indexedID, failed, err := indexBatch(ctx, points, rows, 0)
+	if err != nil {
+		return err
+	}
+	if indexedID != workID {
+		return fmt.Errorf("work %d is not eligible for indexing", workID)
+	}
+	if failed != 0 {
+		return fmt.Errorf("work %d could not be indexed", workID)
+	}
+	return nil
+}
 
 func indexWorks(ctx context.Context, points pb.PointsClient) error {
 	lastID := uint64(0)

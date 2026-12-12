@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use text_prep::{
-    count, encode_string, string_fields, strip_gutenberg, title_from_gutendex, title_from_text,
+    count, encode_string, string_fields, strip_gutenberg, title_from_metadata, title_from_text,
 };
 
 const HEADER_LIMIT: usize = 16 * 1024;
@@ -259,9 +259,9 @@ fn request_title(body: &str) -> HttpResult<String> {
     let [source, json, text] = string_fields(body, ["source", "json", "text"])
         .ok_or_else(|| bad_request("invalid JSON object"))?;
     let title = match source.as_deref() {
-        Some("gutendex") => {
+        Some("gutendex" | "wikisource-fr") => {
             let json = json.ok_or_else(|| bad_request("json must be a string"))?;
-            title_from_gutendex(&json)
+            title_from_metadata(&json)
         }
         Some("text") => {
             let text = text.ok_or_else(|| bad_request("text must be a string"))?;

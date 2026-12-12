@@ -16,7 +16,13 @@ public interface WorkRepository extends ReactiveCrudRepository<Work, Integer> {
              FROM aozora_db.works w
              LEFT JOIN aozora_db.work_listing_state listing ON listing.work_id = w.work_id
             """;
-    String VISIBLE = "(listing.work_id IS NULL OR listing.listing_policy = 'show_in_list')";
+    String TRANSLATION_PUBLISHED = """
+            (COALESCE(w.category, '') <> 'TRANSLATION' OR (
+                listing.listing_policy = 'show_in_list' AND w.is_hq = 1 AND w.body_text_len > 0
+            ))
+            """;
+    String VISIBLE = "(listing.work_id IS NULL OR listing.listing_policy = 'show_in_list') AND "
+            + TRANSLATION_PUBLISHED;
     String EDITION_GROUP = """
              LEFT JOIN aozora_db.work_groups edition ON edition.group_id = listing.edition_group_id
             """;
@@ -58,6 +64,7 @@ public interface WorkRepository extends ReactiveCrudRepository<Work, Integer> {
             """;
     String GENRE = " AND w.genre_tag LIKE :genre";
     String CATEGORY = " AND w.category = :category";
+    String OVERSEAS = " AND w.category IN ('Gutenberg', 'TRANSLATION')";
     String HAS_FULL_TEXT = " AND w.full_text IS NOT NULL";
     String PAGE = " LIMIT :limit OFFSET :offset";
     String COUNT_VISIBLE = "SELECT COUNT(*)" + FROM_LISTING + " WHERE " + VISIBLE;
@@ -68,7 +75,7 @@ public interface WorkRepository extends ReactiveCrudRepository<Work, Integer> {
     }
 
     // Personal lists retain the saved work IDs, including alternate editions and episodes.
-    @Query(LIST_QUERY + " WHERE w.work_id IN (:ids)")
+    @Query(LIST_QUERY + " WHERE w.work_id IN (:ids) AND " + TRANSLATION_PUBLISHED)
     Flux<Work> findListWorksByIds(List<Integer> ids);
 
     @Query(LIST_VISIBLE + " AND w.work_id IN (:ids)")
@@ -115,6 +122,15 @@ public interface WorkRepository extends ReactiveCrudRepository<Work, Integer> {
     @Query(COUNT_VISIBLE + CATEGORY)
     Mono<Long> countByCategory(String category);
 
+    @Query(LIST_VISIBLE + OVERSEAS + " ORDER BY w.work_id DESC" + PAGE)
+    Flux<Work> findOverseas(int limit, int offset);
+
+    @Query(LIST_VISIBLE + OVERSEAS + " ORDER BY w.body_text_len DESC, w.work_id ASC" + PAGE)
+    Flux<Work> findOverseasOrderByLength(int limit, int offset);
+
+    @Query(COUNT_VISIBLE + OVERSEAS)
+    Mono<Long> countOverseas();
+
     @Query(LIST_VISIBLE + " AND w.author_name NOT REGEXP '[ぁ-んァ-ン一-龥]'" + PAGE)
     Flux<Work> findByEnglishAuthor(int limit, int offset);
 
@@ -125,8 +141,8 @@ public interface WorkRepository extends ReactiveCrudRepository<Work, Integer> {
               series.canonical_work_id AS series_work_id, series.display_title AS series_title
             """ + FROM_LISTING + EDITION_GROUP + EDITION_SOURCES + """
              LEFT JOIN aozora_db.work_groups series ON series.group_id = COALESCE(listing.series_group_id, edition.parent_group_id)
-             WHERE w.work_id = :id
-            """)
+             WHERE w.work_id = :id AND
+            """ + TRANSLATION_PUBLISHED)
     Mono<Work> findById(Integer id);
 
     @Query("""

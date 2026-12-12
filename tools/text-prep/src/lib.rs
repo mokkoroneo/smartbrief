@@ -84,6 +84,10 @@ pub fn strip_gutenberg(input: &str) -> StripResult<'_> {
 }
 
 pub fn title_from_gutendex(input: &str) -> Result<String, &'static str> {
+    title_from_metadata(input)
+}
+
+pub fn title_from_metadata(input: &str) -> Result<String, &'static str> {
     validate_title(&json::title(input)?).map(str::to_owned)
 }
 
