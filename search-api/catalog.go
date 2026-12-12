@@ -126,7 +126,7 @@ func searchDistinct(ctx context.Context, points pb.PointsClient, vector []float3
 	return hits, nil
 }
 
-const indexEligibleWorksSQL = `
+const indexWorkColumnsSQL = `
 SELECT w.work_id, w.title, COALESCE(w.author_name, ''),
        CASE WHEN w.category = 'TRANSLATION' THEN w.summary_short ELSE w.full_text END,
        CASE WHEN w.category = 'TRANSLATION' THEN '' ELSE
@@ -134,28 +134,38 @@ SELECT w.work_id, w.title, COALESCE(w.author_name, ''),
                     representative.summary_300, '') END AS edition_summary,
        COALESCE(listing.listing_policy, 'show_in_list'),
        CASE WHEN listing.listing_policy = 'under_series_parent' THEN COALESCE(series.canonical_work_id, w.work_id)
-            ELSE w.work_id END AS display_work_id
+            ELSE w.work_id END AS display_work_id,
+       COALESCE(w.category, '') = 'TRANSLATION'
 FROM works w
 LEFT JOIN work_listing_state listing ON listing.work_id = w.work_id
 LEFT JOIN work_groups series ON series.group_id = listing.series_group_id
 LEFT JOIN work_groups edition ON edition.group_id = listing.edition_group_id
 LEFT JOIN works representative ON representative.work_id = edition.canonical_work_id
 LEFT JOIN works s300 ON s300.work_id = edition.summary_300_source_work_id
-WHERE w.full_text_len > ?
-  AND (listing.work_id IS NULL OR listing.listing_policy IN ('show_in_list', 'under_series_parent'))
-  AND (COALESCE(w.category, '') <> 'TRANSLATION' OR
-       (` + publishedTranslationSQL + ` AND NULLIF(TRIM(w.summary_short), '') IS NOT NULL))`
+WHERE (listing.work_id IS NULL OR listing.listing_policy IN ('show_in_list', 'under_series_parent'))`
 
-const indexWorksSQL = indexEligibleWorksSQL + " AND w.work_id > ? ORDER BY w.work_id ASC LIMIT 100"
+const translationIndexSQL = `(` + publishedTranslationSQL + ` AND NULLIF(TRIM(w.summary_short), '') IS NOT NULL)`
 
-func indexWork(ctx context.Context, points pb.PointsClient, workID uint64) error {
-	rows, err := db.QueryContext(ctx, indexEligibleWorksSQL+" AND w.work_id = ?", MinTextLength, workID)
+const indexWorksSQL = indexWorkColumnsSQL + `
+  AND w.full_text_len > ?
+  AND (COALESCE(w.category, '') <> 'TRANSLATION' OR ` + translationIndexSQL + `)
+  AND w.work_id > ? ORDER BY w.work_id ASC LIMIT 100`
+
+const indexSingleWorkSQL = indexWorkColumnsSQL + `
+  AND ((COALESCE(w.category, '') <> 'TRANSLATION' AND w.full_text_len > ?)
+       OR (w.category = 'TRANSLATION' AND ` + translationIndexSQL + `))
+  AND w.work_id = ?`
+
+type embedWork func(context.Context, string) ([]float32, error)
+
+func indexWork(ctx context.Context, catalog *sql.DB, points pb.PointsClient, embed embedWork, workID uint64) error {
+	rows, err := catalog.QueryContext(ctx, indexSingleWorkSQL, MinTextLength, workID)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 
-	indexedID, failed, err := indexBatch(ctx, points, rows, 0)
+	indexedID, failed, err := indexBatch(ctx, points, embed, rows, 0, workID)
 	if err != nil {
 		return err
 	}
@@ -176,7 +186,7 @@ func indexWorks(ctx context.Context, points pb.PointsClient) error {
 		if err != nil {
 			return err
 		}
-		nextID, failed, err := indexBatch(ctx, points, rows, lastID)
+		nextID, failed, err := indexBatch(ctx, points, getEmbedding, rows, lastID, 0)
 		rows.Close()
 		totalFailed += failed
 		if err != nil {
@@ -192,13 +202,17 @@ func indexWorks(ctx context.Context, points pb.PointsClient) error {
 	}
 }
 
-func indexBatch(ctx context.Context, points pb.PointsClient, rows *sql.Rows, lastID uint64) (uint64, int, error) {
+func indexBatch(ctx context.Context, points pb.PointsClient, embed embedWork, rows *sql.Rows, lastID, requiredID uint64) (uint64, int, error) {
 	failed := 0
 	for rows.Next() {
 		var id, displayID uint64
 		var title, author, body, summary, policy string
-		if err := rows.Scan(&id, &title, &author, &body, &summary, &policy, &displayID); err != nil {
+		var translation bool
+		if err := rows.Scan(&id, &title, &author, &body, &summary, &policy, &displayID, &translation); err != nil {
 			return lastID, failed, err
+		}
+		if requiredID != 0 && id != requiredID {
+			return lastID, failed, fmt.Errorf("index query returned work %d for requested work %d", id, requiredID)
 		}
 		lastID = id
 		summary = strings.TrimSpace(summary)
@@ -208,7 +222,10 @@ func indexBatch(ctx context.Context, points pb.PointsClient, rows *sql.Rows, las
 			input = title + " " + buildPreview(summary, 200) + " " + cleanBody(body)
 			preview = buildPreview(summary, 200)
 		}
-		vector, err := getEmbedding(ctx, input)
+		if requiredID != 0 && translation {
+			input = title + " " + strings.TrimSpace(body)
+		}
+		vector, err := embed(ctx, input)
 		if err != nil {
 			log.Printf("Embed work %d: %v", id, err)
 			failed++
