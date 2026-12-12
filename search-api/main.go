@@ -203,7 +203,7 @@ func runIndexCommand(args []string) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	if err := indexWork(ctx, pb.NewPointsClient(conn), workID); err != nil {
+	if err := indexWork(ctx, db, pb.NewPointsClient(conn), getEmbedding, workID); err != nil {
 		return err
 	}
 	log.Printf("Indexed work %d", workID)
