@@ -262,9 +262,9 @@ public class BookController {
 
         if ("translation".equalsIgnoreCase(type)) {
             worksFlux = isLengthDesc 
-                    ? workRepository.findByCategoryOrderByLength("Gutenberg", safeLimit, safeOffset) // ★1箇所目
-                    : workRepository.findByCategory("Gutenberg", safeLimit, safeOffset);             // ★2箇所目
-            total = workRepository.countByCategory("Gutenberg");
+                    ? workRepository.findOverseasOrderByLength(safeLimit, safeOffset)
+                    : workRepository.findOverseas(safeLimit, safeOffset);
+            total = workRepository.countOverseas();
         } else {
             if (query == null || query.isBlank()) {
                 return Mono.just(ResponseEntity.ok().header("X-Total-Count", "0").body(List.of()));

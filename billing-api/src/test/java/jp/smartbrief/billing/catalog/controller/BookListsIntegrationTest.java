@@ -217,6 +217,8 @@ class BookListsIntegrationTest {
 
     @Test
     void rankingFillsTenFromLaterCandidatesAfterExcludingHiddenEpisodesAndMissingWorks() {
+        // Ranking counts views across all users in the shared test database.
+        execute("DELETE FROM user_book_history");
         String historyValues = IntStream.rangeClosed(0, 51)
                 .map(index -> 94152 - index)
                 .mapToObj(bookId -> "(94001, " + bookId + ")")

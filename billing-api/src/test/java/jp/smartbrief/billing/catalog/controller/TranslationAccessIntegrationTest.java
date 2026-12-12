@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -48,6 +49,7 @@ class TranslationAccessIntegrationTest {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
     private static final int WORK_ID = 96001;
+    private static final String OVERSEAS_FIXTURE = "$[?(@.id == %d)]".formatted(WORK_ID);
     private static final String TITLE = "Translation access fixture";
     private static final String SHORT = "冒頭の一文。【見出し】後半の一文。";
     private static final String LONG = "プレミアムの長い要約";
@@ -89,6 +91,8 @@ class TranslationAccessIntegrationTest {
 
     @AfterEach
     void removeFixtures() {
+        databaseClient.sql("DELETE FROM aozora_db.work_listing_state WHERE work_id = :id")
+                .bind("id", WORK_ID).then().block(TIMEOUT);
         databaseClient.sql("DELETE FROM aozora_db.works WHERE work_id = :id")
                 .bind("id", WORK_ID).then().block(TIMEOUT);
         if (user != null) {
@@ -100,7 +104,31 @@ class TranslationAccessIntegrationTest {
 
     @Test
     void freeDetailReturnsOnlyShortAndPreviewAndRecordsOneViewAcrossImmediateReload() {
-        insert(fullTranslation());
+        Work work = fullTranslation();
+        work.setCategory("TRANSLATION");
+        insert(work);
+        assertUnpublished();
+
+        databaseClient.sql("""
+                        INSERT INTO aozora_db.work_listing_state (work_id, listing_policy)
+                        VALUES (:id, 'hide_alt_edition')
+                        """)
+                .bind("id", WORK_ID).then().block(TIMEOUT);
+        assertUnpublished();
+
+        databaseClient.sql("UPDATE aozora_db.works SET is_hq = 0 WHERE work_id = :id")
+                .bind("id", WORK_ID).then().block(TIMEOUT);
+        databaseClient.sql("UPDATE aozora_db.work_listing_state SET listing_policy = 'show_in_list' WHERE work_id = :id")
+                .bind("id", WORK_ID).then().block(TIMEOUT);
+        assertUnpublished();
+
+        databaseClient.sql("UPDATE aozora_db.works SET is_hq = 1, body_text = '' WHERE work_id = :id")
+                .bind("id", WORK_ID).then().block(TIMEOUT);
+        assertUnpublished();
+
+        databaseClient.sql("UPDATE aozora_db.works SET body_text = :body WHERE work_id = :id")
+                .bind("body", BODY).bind("id", WORK_ID).then().block(TIMEOUT);
+        overseasList().jsonPath(OVERSEAS_FIXTURE + ".category").isEqualTo(List.of("TRANSLATION"));
 
         assertLockKeys(detail(), true)
                 .jsonPath("$.summaryText").isEqualTo(SHORT)
@@ -155,14 +183,14 @@ class TranslationAccessIntegrationTest {
 
     @Test
     void missingShortDoesNotFallBackToLong() {
-        insert(translation().summaryLong(LONG).build());
+        insert(gutenbergTranslation().summaryLong(LONG).build());
         detail().jsonPath("$.summaryText").doesNotExist()
                 .jsonPath("$.translationRestricted").isEqualTo(true);
     }
 
     @Test
     void hqOnlyTranslationDoesNotReturnHqWithFlagOff() {
-        insert(translation().summaryHq("HQ要約").build());
+        insert(gutenbergTranslation().summaryHq("HQ要約").build());
         detail().jsonPath("$.summaryText").doesNotExist()
                 .jsonPath("$.summaryHq").doesNotExist()
                 .jsonPath("$.translationRestricted").isEqualTo(false)
@@ -171,14 +199,14 @@ class TranslationAccessIntegrationTest {
 
     @Test
     void blankLongAndShortUseEffectiveFallbackWithFlagOff() {
-        insert(translation().summaryLong("　\n\t").summaryShort("　\t").summary300("代替要約").build());
+        insert(gutenbergTranslation().summaryLong("　\n\t").summaryShort("　\t").summary300("代替要約").build());
         detail().jsonPath("$.summaryText").isEqualTo("代替要約")
                 .jsonPath("$.translationRestricted").isEqualTo(false);
     }
 
     @Test
     void invalidLongShortAndFallbackAreTreatedAsMissing() {
-        insert(translation().summaryLong("[object Object]").summaryShort("[object Object]")
+        insert(gutenbergTranslation().summaryLong("[object Object]").summaryShort("[object Object]")
                 .summary300("　").build());
         detail().jsonPath("$.summaryText").doesNotExist()
                 .jsonPath("$.translationRestricted").isEqualTo(false);
@@ -186,7 +214,7 @@ class TranslationAccessIntegrationTest {
 
     @Test
     void blankBodyIsNullWhenInsightAloneRestrictsTranslation() {
-        insert(translation().insight(INSIGHT).bodyText("\r\n　\r\t").build());
+        insert(gutenbergTranslation().insight(INSIGHT).bodyText("\r\n　\r\t").build());
         detail().jsonPath("$.bodyText").doesNotExist()
                 .jsonPath("$.insight").doesNotExist()
                 .jsonPath("$.translationRestricted").isEqualTo(true);
@@ -196,7 +224,7 @@ class TranslationAccessIntegrationTest {
     @MethodSource("previewCases")
     void freeBodyOnlyTranslationUsesPreviewBoundaries(
             String scenario, String body, String expected, boolean restricted) {
-        insert(translation().bodyText(body).build());
+        insert(gutenbergTranslation().bodyText(body).build());
         WebTestClient.BodyContentSpec response = detail()
                 .jsonPath("$.locked").isEqualTo(false)
                 .jsonPath("$.translationRestricted").isEqualTo(restricted);
@@ -229,12 +257,12 @@ class TranslationAccessIntegrationTest {
     }
 
     private Work fullTranslation() {
-        return translation().category("Gutenberg").summaryShort(SHORT).summaryLong(LONG)
+        return gutenbergTranslation().summaryShort(SHORT).summaryLong(LONG)
                 .insight(INSIGHT).summaryHq("HQ要約").isHq(true).bodyText(BODY).build();
     }
 
-    private Work.WorkBuilder translation() {
-        return Work.builder().id(WORK_ID).title(TITLE).category("TRANSLATION");
+    private Work.WorkBuilder gutenbergTranslation() {
+        return Work.builder().id(WORK_ID).title(TITLE).category("Gutenberg");
     }
 
     private void insert(Work work) {
@@ -242,9 +270,24 @@ class TranslationAccessIntegrationTest {
     }
 
     private WebTestClient.BodyContentSpec detail() {
+        return requestDetail().expectStatus().isOk().expectBody();
+    }
+
+    private WebTestClient.ResponseSpec requestDetail() {
         return webTestClient.get().uri("/api/v1/books/{id}", WORK_ID)
                 .cookie("authToken", jwtUtil.generateToken(user.getUsername()))
+                .exchange();
+    }
+
+    private WebTestClient.BodyContentSpec overseasList() {
+        return webTestClient.get().uri("/api/v1/books/search?type=translation")
+                .cookie("authToken", jwtUtil.generateToken(user.getUsername()))
                 .exchange().expectStatus().isOk().expectBody();
+    }
+
+    private void assertUnpublished() {
+        requestDetail().expectStatus().isNotFound();
+        overseasList().jsonPath(OVERSEAS_FIXTURE).isEmpty();
     }
 
     private WebTestClient.BodyContentSpec assertLockKeys(WebTestClient.BodyContentSpec response, boolean restricted) {

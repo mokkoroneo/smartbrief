@@ -35,6 +35,7 @@ interface BookData {
   bodyText?: string;
   image_url?: string;
   aozoraUrl?: string;
+  originalTitle?: string;
   locked?: boolean;
   translationRestricted?: boolean;
   edition?: {
@@ -305,6 +306,16 @@ const BookDetail: React.FC<BookDetailProps> = ({ bookId, onBack, onUpgrade }) =>
 
           <h1 style={styles.title}>{book.title}</h1>
           <p style={styles.author}>著：{book.authorName}</p>
+          {book.category === 'TRANSLATION' && (
+            <div>
+              {book.originalTitle && <span>原題：{book.originalTitle}</span>}
+              {book.aozoraUrl?.startsWith('https://fr.wikisource.org/wiki/') && (
+                <a href={book.aozoraUrl} target="_blank" rel="noopener noreferrer" style={styles.externalButton}>
+                  Wikisourceで原文を読む ↗
+                </a>
+              )}
+            </div>
+          )}
 
           <div style={styles.actionRow}>
             <button onClick={toggleFavorite} style={styles.favButton}>
