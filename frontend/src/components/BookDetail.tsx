@@ -310,7 +310,8 @@ const BookDetail: React.FC<BookDetailProps> = ({ bookId, onBack, onUpgrade }) =>
             <div>
               {book.originalTitle && <span>原題：{book.originalTitle}</span>}
               {(book.aozoraUrl?.startsWith('https://fr.wikisource.org/wiki/') ||
-                book.aozoraUrl?.startsWith('https://de.wikisource.org/wiki/')) && (
+                book.aozoraUrl?.startsWith('https://de.wikisource.org/wiki/') ||
+                book.aozoraUrl?.startsWith('https://ru.wikisource.org/wiki/')) && (
                 <a href={book.aozoraUrl} target="_blank" rel="noopener noreferrer" style={styles.externalButton}>
                   Wikisourceで原文を読む ↗
                 </a>
