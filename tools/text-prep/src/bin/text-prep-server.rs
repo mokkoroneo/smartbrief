@@ -259,7 +259,7 @@ fn request_title(body: &str) -> HttpResult<String> {
     let [source, json, text] = string_fields(body, ["source", "json", "text"])
         .ok_or_else(|| bad_request("invalid JSON object"))?;
     let title = match source.as_deref() {
-        Some("gutendex" | "wikisource-fr") => {
+        Some("gutendex" | "wikisource-fr" | "wikisource-de") => {
             let json = json.ok_or_else(|| bad_request("json must be a string"))?;
             title_from_metadata(&json)
         }
