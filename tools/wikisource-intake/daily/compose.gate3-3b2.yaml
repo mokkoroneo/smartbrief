@@ -1,6 +1,6 @@
 services:
   wikisource-daily-bridge:
-    image: wikisource-daily-bridge:gate3-3b2
+    image: wikisource-daily-bridge:g33b2-badge
     environment:
       WIKISOURCE_LIVE_ENABLED: "1"
       WIKISOURCE_NOTICE_TOKEN_FILE: /run/notice/token
