@@ -24,6 +24,8 @@ import reactor.core.publisher.Mono;
 @Slf4j
 public class AISearchService {
     private static final int RESULT_LIMIT = 10;
+    private static final String EXACT_TITLE = "EXACT_TITLE";
+    private static final String SEMANTIC = "SEMANTIC";
 
     private final WorkRepository workRepository;
     private final WebClient webClient = WebClient.create("http://search-api:8081");
@@ -40,9 +42,15 @@ public class AISearchService {
 
         return Mono.zip(exactMatches.collectList(), vectorMatches.collectList(), (exact, vector) -> {
                     Map<Integer, Work> byId = new LinkedHashMap<>();
-                    exact.forEach(work -> byId.put(work.getId(), work));
+                    exact.forEach(work -> {
+                        work.setMatchType(EXACT_TITLE);
+                        byId.put(work.getId(), work);
+                    });
                     // Retain the title match position and use the version with vector metadata.
-                    vector.forEach(work -> byId.put(work.getId(), work));
+                    vector.forEach(work -> {
+                        work.setMatchType(byId.containsKey(work.getId()) ? EXACT_TITLE : SEMANTIC);
+                        byId.put(work.getId(), work);
+                    });
                     return byId.values();
                 })
                 .flatMapIterable(Function.identity())

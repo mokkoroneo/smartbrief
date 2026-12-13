@@ -106,4 +106,7 @@ public class Work {
 
     @Transient
     private Float matchScore;
+
+    @Transient
+    private String matchType;
 }
