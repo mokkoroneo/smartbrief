@@ -18,6 +18,7 @@ interface Book {
   // ★★★ これを追加（Go -> Javaから渡ってくるAIデータ）★★★
   aiReason?: string;
   matchScore?: number;
+  matchType?: 'EXACT_TITLE' | 'SEMANTIC' | null;
 }
 
 interface Author {
@@ -147,8 +148,9 @@ const RichBookCardItem: React.FC<BookCardItemProps> = ({ book, onClick }) => {
     || [book.catchphrase, book.summaryText].filter(Boolean).join(" / ") 
     || "名作文学の世界へ。";
     
+  const isExactTitle = book.matchType === 'EXACT_TITLE';
   // ★ マッチ度をパーセンテージ表示（スコアが0.85なら 85%）
-  const matchPercent = book.matchScore ? Math.round(book.matchScore * 100) : null;
+  const matchPercent = !isExactTitle && book.matchScore ? Math.round(book.matchScore * 100) : null;
 
   return (
     <div 
@@ -169,7 +171,7 @@ const RichBookCardItem: React.FC<BookCardItemProps> = ({ book, onClick }) => {
 
       <div style={styles.richInfo}>
         <div style={{display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px'}}>
-          <span style={styles.aiMatchBadge}>✨ AIマッチ</span>
+          <span style={styles.aiMatchBadge}>{isExactTitle ? '邦題完全一致' : '✨ AIマッチ'}</span>
           {/* ★ マッチ度を表示 */}
           {matchPercent && <span style={{fontSize: '11px', color: theme.colors.textSub, fontWeight: 'bold'}}>{matchPercent}% マッチ</span>}
         </div>

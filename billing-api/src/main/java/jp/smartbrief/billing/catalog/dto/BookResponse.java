@@ -46,6 +46,8 @@ public class BookResponse {
     // --- ★追加: AI感情検索用データ ---
     private String aiReason;  // AIが生成した「おすすめ理由」
     private Float matchScore; // クエリとの適合度 (0.0 ~ 1.0)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String matchType;
 
     // --- 古いWeb版との互換性維持用 ---
     private String summaryHq;
@@ -94,6 +96,7 @@ public class BookResponse {
         // 2. AI検索データのマッピング（追加部分）
         dto.setAiReason(work.getAiReason());
         dto.setMatchScore(work.getMatchScore());
+        dto.setMatchType(work.getMatchType());
 
         // 3. 作品タイプの判定
         boolean isTranslation = "Gutenberg".equalsIgnoreCase(dto.getCategory()) || "TRANSLATION".equalsIgnoreCase(dto.getCategory());

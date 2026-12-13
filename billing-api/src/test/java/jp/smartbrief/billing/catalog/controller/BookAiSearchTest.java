@@ -137,10 +137,13 @@ class BookAiSearchTest {
 
         search("  " + TITLE + "  ").expectStatus().isOk().expectBody()
                 .jsonPath("$[*].id").isEqualTo(List.of(67143, 67144, 1, 2, 3, 4, 5, 6, 7, 8))
+                .jsonPath("$[0].matchType").isEqualTo("EXACT_TITLE")
                 .jsonPath("$[0].matchScore").doesNotExist()
                 .jsonPath("$[0].aiReason").doesNotExist()
+                .jsonPath("$[1].matchType").isEqualTo("EXACT_TITLE")
                 .jsonPath("$[1].matchScore").isEqualTo(0.75)
-                .jsonPath("$[1].aiReason").isEqualTo("推薦理由");
+                .jsonPath("$[1].aiReason").isEqualTo("推薦理由")
+                .jsonPath("$[2].matchType").isEqualTo("SEMANTIC");
     }
 
     @Test
@@ -149,7 +152,8 @@ class BookAiSearchTest {
         when(workRepository.findVisibleTranslationsByExactTitle(TITLE, 10)).thenReturn(Flux.just(work(67143)));
 
         search().expectStatus().isOk().expectBody()
-                .jsonPath("$[*].id").isEqualTo(List.of(67143));
+                .jsonPath("$[*].id").isEqualTo(List.of(67143))
+                .jsonPath("$[0].matchType").isEqualTo("EXACT_TITLE");
     }
 
     private Work work(int id) {
