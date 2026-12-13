@@ -31,10 +31,7 @@ public class AISearchService {
                 .retrieve()
                 .bodyToMono(RichSearchHit[].class)
                 .flatMapMany(this::mergeWithDatabaseData)
-                .onErrorResume(e -> {
-                    log.error("AI Search API Error: {}", e.getMessage());
-                    return Flux.empty();
-                });
+                .doOnError(e -> log.error("AI Search API Error: {}", e.getMessage()));
     }
 
     private Flux<Work> mergeWithDatabaseData(RichSearchHit[] searchHits) {
