@@ -65,7 +65,8 @@ public interface WorkRepository extends ReactiveCrudRepository<Work, Integer> {
     String GENRE = " AND w.genre_tag LIKE :genre";
     String CATEGORY = " AND w.category = :category";
     String OVERSEAS = " AND w.category IN ('Gutenberg', 'TRANSLATION')";
-    String HAS_FULL_TEXT = " AND w.full_text IS NOT NULL";
+    String HAS_TEXT_LENGTH = "(COALESCE(w.full_text_len, 0) > 0 OR COALESCE(w.body_text_len, 0) > 0)";
+    String ORDER_BY_TEXT_LENGTH = " ORDER BY COALESCE(NULLIF(w.full_text_len, 0), NULLIF(w.body_text_len, 0), 0) DESC, w.work_id ASC";
     String PAGE = " LIMIT :limit OFFSET :offset";
     String COUNT_VISIBLE = "SELECT COUNT(*)" + FROM_LISTING + " WHERE " + VISIBLE;
     String LIST_VISIBLE = LIST_QUERY + " WHERE " + VISIBLE;
@@ -87,19 +88,19 @@ public interface WorkRepository extends ReactiveCrudRepository<Work, Integer> {
     @Query(LIST_VISIBLE + KEYWORD + " ORDER BY w.work_id ASC" + PAGE)
     Flux<Work> searchByKeyword(String keyword, int limit, int offset);
 
-    @Query(LIST_VISIBLE + KEYWORD + HAS_FULL_TEXT + " ORDER BY w.full_text_len DESC, w.work_id ASC" + PAGE)
+    @Query(LIST_VISIBLE + KEYWORD + " AND " + HAS_TEXT_LENGTH + ORDER_BY_TEXT_LENGTH + PAGE)
     Flux<Work> searchByKeywordOrderByLength(String keyword, int limit, int offset);
 
-    @Query(COUNT_VISIBLE + KEYWORD + " AND (NOT :lengthDesc OR w.full_text IS NOT NULL)")
+    @Query(COUNT_VISIBLE + KEYWORD + " AND (NOT :lengthDesc OR " + HAS_TEXT_LENGTH + ")")
     Mono<Long> countByKeyword(String keyword, boolean lengthDesc);
 
     @Query(LIST_VISIBLE + GENRE + " ORDER BY w.work_id ASC" + PAGE)
     Flux<Work> findByGenreTagContaining(String genre, int limit, int offset);
 
-    @Query(LIST_VISIBLE + GENRE + HAS_FULL_TEXT + " ORDER BY w.full_text_len DESC, w.work_id ASC" + PAGE)
+    @Query(LIST_VISIBLE + GENRE + " AND " + HAS_TEXT_LENGTH + ORDER_BY_TEXT_LENGTH + PAGE)
     Flux<Work> findByGenreTagContainingOrderByLength(String genre, int limit, int offset);
 
-    @Query(COUNT_VISIBLE + GENRE + " AND (NOT :lengthDesc OR w.full_text IS NOT NULL)")
+    @Query(COUNT_VISIBLE + GENRE + " AND (NOT :lengthDesc OR " + HAS_TEXT_LENGTH + ")")
     Mono<Long> countByGenre(String genre, boolean lengthDesc);
 
     @Query(LIST_VISIBLE + KEYWORD + " ORDER BY w.work_id ASC LIMIT 10")

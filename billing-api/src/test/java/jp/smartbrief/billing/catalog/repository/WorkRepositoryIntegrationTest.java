@@ -69,8 +69,8 @@ class WorkRepositoryIntegrationTest {
     @AfterEach
     void deleteWorks() {
         execute("DELETE FROM works WHERE work_id IN (95001, 95002, 95003, 95004, 95005, 95006)");
-        execute("DELETE FROM aozora_db.work_listing_state WHERE work_id BETWEEN 95007 AND 95014");
-        execute("DELETE FROM aozora_db.works WHERE work_id BETWEEN 95001 AND 95014");
+        execute("DELETE FROM aozora_db.work_listing_state WHERE work_id BETWEEN 95007 AND 95019");
+        execute("DELETE FROM aozora_db.works WHERE work_id BETWEEN 95001 AND 95019");
     }
 
     @Test
@@ -198,6 +198,38 @@ class WorkRepositoryIntegrationTest {
 
         assertThat(previousOrder).containsExactly(95004, 95005, 95003);
         assertThat(works).extracting(Work::getId).containsExactlyElementsOf(previousOrder);
+    }
+
+    @Test
+    void lengthSearchesIncludePublishedTranslationsAndMatchCounts() {
+        insertLengthFixtures();
+        execute("""
+                INSERT INTO aozora_db.works
+                    (work_id, title, genre_tag, category, is_hq, full_text, body_text)
+                VALUES (95015, 'Length fixture translated', 'A Length fixture tag', 'TRANSLATION', 1, NULL, '日本語訳文'),
+                       (95016, 'Length fixture empty original', 'A Length fixture tag', 'TRANSLATION', 1, '', '訳文集'),
+                       (95017, 'Length fixture hidden', 'A Length fixture tag', 'TRANSLATION', 0, NULL, '未公開の翻訳作品'),
+                       (95018, 'Length fixture original', 'A Length fixture tag', 'Aozora', 0, 'abcd', NULL),
+                       (95019, 'Length fixture empty', 'A Length fixture tag', 'Aozora', 0, '', '')
+                """);
+        execute("""
+                INSERT INTO aozora_db.work_listing_state (work_id, listing_policy)
+                VALUES (95015, 'show_in_list'), (95016, 'show_in_list'), (95017, 'show_in_list')
+                """);
+
+        String pattern = "%Length fixture%";
+        var keywordWorks = workRepository.searchByKeywordOrderByLength(pattern, 10, 0)
+                .collectList().block(TIMEOUT);
+        var genreWorks = workRepository.findByGenreTagContainingOrderByLength(pattern, 10, 0)
+                .collectList().block(TIMEOUT);
+        var expectedOrder = List.of(95015, 95004, 95005, 95018, 95016, 95003);
+
+        assertThat(keywordWorks).extracting(Work::getId).containsExactlyElementsOf(expectedOrder);
+        assertThat(genreWorks).extracting(Work::getId).containsExactlyElementsOf(expectedOrder);
+        assertThat(workRepository.countByKeyword(pattern, true).block(TIMEOUT)).isEqualTo((long) keywordWorks.size());
+        assertThat(workRepository.countByGenre(pattern, true).block(TIMEOUT)).isEqualTo((long) genreWorks.size());
+        assertThat(workRepository.countByKeyword(pattern, false).block(TIMEOUT)).isEqualTo(8L);
+        assertThat(workRepository.countByGenre(pattern, false).block(TIMEOUT)).isEqualTo(8L);
     }
 
     @Test
