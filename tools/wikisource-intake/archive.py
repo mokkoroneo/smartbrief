@@ -102,9 +102,9 @@ def response_inputs(manifest, responses):
     return [inputs["root"], inputs["index"], inputs["pages"], next(iter(inputs["render"]), None)]
 
 
-def replay_inputs(root, relative):
+def replay_inputs(root, relative, *, raw_manifest=None):
     path = archive_path(root, relative)
-    data = path.read_bytes()
+    data = path.read_bytes() if raw_manifest is None else raw_manifest
     manifest = decode_json(data)
     require(data.endswith(b"\n") and b"\r" not in data and
             manifest["manifest_version"] == MANIFEST_VERSION and
