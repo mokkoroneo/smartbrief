@@ -2,14 +2,16 @@
 
 from contextlib import closing
 from datetime import date
-from http.client import HTTPSConnection
 import json
 import os
 from pathlib import Path
 import re
+import socket
 import sqlite3
 import ssl
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
+from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from daily_bridge import Server, handler_for, secret
 from daily_validation import clean_text, unique_object
@@ -59,6 +61,11 @@ class DeliveryRejected(Exception):
     """The request could not be sent or Discord explicitly rejected it."""
 
 
+class RejectRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class Discord:
     def __init__(self, url):
         parsed = urlsplit(url)
@@ -66,8 +73,9 @@ class Discord:
                 or not re.fullmatch(r"/api/webhooks/[0-9]+/[A-Za-z0-9_-]+", parsed.path)
                 or parsed.query or parsed.fragment):
             raise ValueError("invalid Discord destination")
-        self.path = parsed.path + "?wait=true"
-        self.tls = ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")
+        self.url = "https://discord.com" + parsed.path + "?wait=true"
+        tls = ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")
+        self.opener = build_opener(ProxyHandler({}), HTTPSHandler(context=tls), RejectRedirects())
 
     def __call__(self, payload):
         lines = [f'Wikisource {payload["slot_date"]}',
@@ -76,20 +84,22 @@ class Discord:
         if "title" in payload:
             lines.extend([payload["title"], f'https://smartbrief.jp/book/{payload["work_id"]}'])
         body = json.dumps({"content": "\n".join(lines), "allowed_mentions": {"parse": []}}).encode("utf-8")
-        connection = HTTPSConnection("discord.com", timeout=10, context=self.tls)
+        request = Request(self.url, data=body, headers={"Content-Type": "application/json"}, method="POST")
         try:
-            try:
-                connection.connect()
-            except OSError:
+            with self.opener.open(request, timeout=10) as response:
+                # Only the status is needed. Never read the response body.
+                status = response.status
+        except HTTPError as error:
+            with closing(error):
+                status = error.code
+        except URLError as error:
+            if isinstance(error.reason, (socket.gaierror, ConnectionRefusedError, ssl.SSLCertVerificationError)):
                 raise DeliveryRejected() from None
-            connection.request("POST", self.path, body, {"Content-Type": "application/json"})
-            response = connection.getresponse()
-            if response.status in {400, 401, 403, 404, 429}:
-                raise DeliveryRejected()
-            if response.status != 200:
-                raise RuntimeError("uncertain Discord result")
-        finally:
-            connection.close()
+            raise RuntimeError("uncertain Discord result") from None
+        if status in {400, 401, 403, 404, 429}:
+            raise DeliveryRejected()
+        if status != 200:
+            raise RuntimeError("uncertain Discord result")
 
 
 class Receiver:

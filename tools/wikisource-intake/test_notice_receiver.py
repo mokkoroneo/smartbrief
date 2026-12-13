@@ -1,14 +1,83 @@
 from datetime import date
+from email.message import Message
 from http.client import HTTPConnection
 import json
 from pathlib import Path
+import ssl
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, patch
+from urllib.error import URLError
+from urllib.request import HTTPSHandler
 
 from daily_bridge import Server, notice_payload
-from notice_receiver import DeliveryRejected, PATH, Receiver, notice_handler
+from notice_receiver import DeliveryRejected, Discord, PATH, Receiver, notice_handler
+
+
+class DiscordTests(unittest.TestCase):
+    def setUp(self):
+        self.url = "https://discord.com/api/webhooks/1/test"
+        self.payload = notice_payload(date(2026, 12, 13), "test_notice", None, None, "test", "test_notice")
+        self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        with patch("notice_receiver.ssl.create_default_context", return_value=self.tls) as context:
+            self.discord = Discord(self.url)
+        context.assert_called_once_with(cafile="/etc/ssl/certs/ca-certificates.crt")
+
+    def test_destination_must_be_the_fixed_https_webhook(self):
+        for url in (
+            self.url.replace("https:", "http:"),
+            self.url.replace("discord.com", "discord.com.example"),
+            self.url.replace("discord.com", "discord.com:443"),
+            self.url.replace("discord.com", "discord.com@other.example"),
+            self.url + "?other=value",
+            self.url + "#fragment",
+        ):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                Discord(url)
+
+    def test_verified_tls_request_uses_status_without_reading_body(self):
+        handler = next(handler for handler in self.discord.opener.handlers if isinstance(handler, HTTPSHandler))
+        self.assertIs(handler._context, self.tls)
+        self.assertEqual(self.tls.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(self.tls.check_hostname)
+        response = MagicMock(code=200, status=200)
+        response.__enter__.return_value = response
+        with patch.object(HTTPSHandler, "https_open", return_value=response) as open_https:
+            self.discord(self.payload)
+        request = open_https.call_args.args[0]
+        self.assertEqual(request.full_url, self.url + "?wait=true")
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.timeout, 10)
+        self.assertEqual(json.loads(request.data)["allowed_mentions"], {"parse": []})
+        response.read.assert_not_called()
+
+    def test_redirect_is_never_followed_or_read(self):
+        headers = Message()
+        headers["Location"] = "https://other.example/redirect"
+        for code in (301, 302, 303, 307, 308):
+            with self.subTest(code=code):
+                response = Mock(code=code, status=code, msg="redirect")
+                response.info.return_value = headers
+                with patch.object(HTTPSHandler, "https_open", return_value=response) as open_https:
+                    with self.assertRaisesRegex(RuntimeError, "uncertain Discord result"):
+                        self.discord(self.payload)
+                open_https.assert_called_once()
+                response.read.assert_not_called()
+
+    def test_rejection_and_unknown_transport_errors_are_distinct(self):
+        for status, exception in ((429, DeliveryRejected), (500, RuntimeError)):
+            with self.subTest(status=status):
+                response = Mock(code=status, status=status, msg="error")
+                response.info.return_value = Message()
+                with patch.object(HTTPSHandler, "https_open", return_value=response):
+                    with self.assertRaises(exception):
+                        self.discord(self.payload)
+                response.read.assert_not_called()
+        for reason, exception in ((ssl.SSLCertVerificationError(), DeliveryRejected), (TimeoutError(), RuntimeError)):
+            with self.subTest(reason=reason), patch.object(self.discord.opener, "open", side_effect=URLError(reason)):
+                with self.assertRaises(exception):
+                    self.discord(self.payload)
 
 
 class NoticeTests(unittest.TestCase):
