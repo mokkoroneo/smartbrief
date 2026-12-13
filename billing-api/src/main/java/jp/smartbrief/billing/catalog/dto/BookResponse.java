@@ -8,7 +8,7 @@ import lombok.Data;
 
 /**
  * 書籍レスポンス DTO (Data Transfer Object)
- * * クライアント（Web/LINE/React）に返すデータを整形します。
+ * * クライアント（Web/React）に返すデータを整形します。
  * ビジネスルール（無料/プレミアムの表示制御）をカプセル化しています。
  */
 @Data
