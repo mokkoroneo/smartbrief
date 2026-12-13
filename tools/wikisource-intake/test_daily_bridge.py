@@ -32,9 +32,9 @@ class InternalServiceTests(unittest.TestCase):
             key = headers["Idempotency-Key"]
             self.assertEqual(key, body["idempotency_key"])
             delivered.add(key)
-            return 202, {"accepted": True, "idempotency_key": key}
+            return 200, {"accepted": True, "idempotency_key": key, "duplicate": False}
 
-        services = InternalServices(None, "test", "test", ("/webhook/test", "test"), request=receiver)
+        services = InternalServices(None, "test", "test", "test", request=receiver)
         day = date(2026, 12, 13)
         success = notice_payload(day, "publication_complete", 3, 7, "complete")
         anomaly = notice_payload(day, "intervention_required", 3, 7, "index", "index_failed")

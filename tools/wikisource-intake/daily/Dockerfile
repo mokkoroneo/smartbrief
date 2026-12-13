@@ -6,7 +6,7 @@ RUN set -eu; \
     python_path=$(readlink -f /app/api/.venv/bin/python); \
     stdlib=$(/app/api/.venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))'); \
     driver=$(/app/api/.venv/bin/python -c 'import pathlib,pymysql; print(pathlib.Path(pymysql.__file__).parent)'); \
-    mkdir -p /runtime/wikisource /runtime/driver /runtime/etc/ssl \
+    mkdir -p /runtime/wikisource /runtime/driver /runtime/etc/ssl/certs \
         "/runtime$(dirname "$python_path")" "/runtime$(dirname "$stdlib")"; \
     cp -L "$python_path" "/runtime$python_path"; \
     ln -s "$python_path" /runtime/python; \
@@ -21,7 +21,8 @@ RUN set -eu; \
         mkdir -p "/runtime$(dirname "$library")"; \
         cp -L "$library" "/runtime$library"; \
     done < /tmp/wikisource-libraries; \
-    cp -L /etc/ssl/openssl.cnf /runtime/etc/ssl/
+    cp -L /etc/ssl/openssl.cnf /runtime/etc/ssl/; \
+    cp -L /etc/ssl/certs/ca-certificates.crt /runtime/etc/ssl/certs/
 
 FROM scratch
 COPY --from=python-runtime /runtime /

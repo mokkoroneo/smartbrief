@@ -133,7 +133,7 @@ class DailyTests(unittest.TestCase):
         self.services.fail_title = True
         with self.assertLogs("daily_run", level="INFO") as logs:
             self.assertEqual(self.run_slot(), "complete")
-        self.assertIn("unavailable", logs.output[0])
+        self.assertTrue(any("reference_title_rank" in line and "unavailable" in line for line in logs.output))
         self.assertEqual(self.slot(), ("complete", 1, 0, "sent", None))
         self.assertEqual(self.visibility(), "show_in_list")
         self.assertEqual(self.services.queries, ["物語の意味を表す照会",

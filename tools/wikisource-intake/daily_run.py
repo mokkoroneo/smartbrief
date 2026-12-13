@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import logging
 
 from daily_store import JST
-from daily_validation import translation_prompt, validate_translation, verified_original
+from daily_validation import blocks, sections, translation_prompt, validate_translation, verified_original
 
 RUNNER_WAIT_SECONDS = 1950
 MAX_RUNNER_OUTPUT = 2_000_000
@@ -92,8 +92,17 @@ def run_day(store, services, archive_root, *, day=None, now=None, resume=False):
             try:
                 data = validate_translation(bytes(slot["runner_output"]).decode("utf-8"), original,
                                             candidate["body_form"])
-            except (ValueError, TypeError):
+            except (ValueError, TypeError) as error:
+                detail = "invalid_json"
+                if type(error) is ValueError:
+                    detail = str(error)  # Validation errors use fixed codes and key names.
+                LOGGER.info("translation_rejected work_id=%d code=%s", wid, detail)
                 return stop("translation_validation")
+            LOGGER.info(
+                "translation_validated work_id=%d lengths=%s headings=%d insight_paragraphs=%d stanza_lines=%s",
+                wid, {key: len(value) for key, value in sorted(data.items())}, len(sections(data["summary_hq"])),
+                len(blocks(data["insight"])), [len(block.splitlines()) for block in blocks(data["translated_text"])],
+            )
             try:
                 store.publish(day, owner, data)
             except Exception:
@@ -112,10 +121,13 @@ def run_day(store, services, archive_root, *, day=None, now=None, resume=False):
                 index_input = f'{work["title"]} {work["summary_short"]}'
                 if not meaning or meaning in {work["title"], index_input}:
                     raise ValueError("meaning_query_not_distinct")
-                queries = (meaning, index_input)
-                for query in queries:
-                    if wid not in services.search_top_ten(query)[:10]:
+                queries = (("meaning", meaning), ("title_and_summary", index_input))
+                for label, query in queries:
+                    results = services.search_top_ten(query)[:10]
+                    if wid not in results:
+                        LOGGER.info("required_search work_id=%d query=%s outside_top_10", wid, label)
                         raise ValueError("required_search_miss")
+                    LOGGER.info("required_search work_id=%d query=%s rank=%d", wid, label, results.index(wid) + 1)
             except Exception:
                 store.hide_after_index_error(day, owner, error)
                 return "index"
