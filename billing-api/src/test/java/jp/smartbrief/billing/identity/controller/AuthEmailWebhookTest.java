@@ -19,6 +19,7 @@ import com.sun.net.httpserver.HttpServer;
 import jp.smartbrief.billing.identity.domain.User;
 import jp.smartbrief.billing.identity.repository.UserRepository;
 import jp.smartbrief.billing.shared.security.JwtUtil;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -37,8 +38,19 @@ class AuthEmailWebhookTest {
     private static final String VERIFY_PATH = "/webhook/webhook/verify-email";
     private static final String RESET_PATH = "/webhook/send-email";
 
+    private static final int DISCONNECT_WITHOUT_RESPONSE = 0;
+
+    @Test
+    void usesInternalWebhookDefaultsForBlankOverrides() {
+        AuthController controller = new AuthController(mock(UserRepository.class), mock(PasswordEncoder.class),
+                mock(JwtUtil.class), "  ", "\t");
+
+        assertThat(controller).extracting("n8nEmailWebhookUrl", "n8nVerifyEmailWebhookUrl")
+                .containsExactly("http://n8n:5678" + RESET_PATH, "http://n8n:5678" + VERIFY_PATH);
+    }
+
     @ParameterizedTest
-    @ValueSource(ints = {204, 503})
+    @ValueSource(ints = {204, 503, DISCONNECT_WITHOUT_RESPONSE})
     void sendsAllThreeWebhookPayloadsAndPreservesResponses(int webhookStatus, CapturedOutput output) throws Exception {
         BlockingQueue<WebhookRequest> requests = new LinkedBlockingQueue<>();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -46,7 +58,9 @@ class AuthEmailWebhookTest {
             try (exchange) {
                 String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
                 requests.add(new WebhookRequest(exchange.getRequestMethod(), exchange.getRequestURI().getPath(), body));
-                exchange.sendResponseHeaders(webhookStatus, -1);
+                if (webhookStatus != DISCONNECT_WITHOUT_RESPONSE) {
+                    exchange.sendResponseHeaders(webhookStatus, -1);
+                }
             }
         });
         server.start();
@@ -64,7 +78,7 @@ class AuthEmailWebhookTest {
             PasswordEncoder encoder = mock(PasswordEncoder.class);
             when(encoder.encode("TestPassword1!")).thenReturn("encoded");
             WebTestClient client = WebTestClient.bindToController(new AuthController(repository, encoder,
-                    mock(JwtUtil.class), baseUrl + RESET_PATH, baseUrl + VERIFY_PATH)).build();
+                    mock(JwtUtil.class), " " + baseUrl + RESET_PATH + " ", baseUrl + VERIFY_PATH)).build();
 
             post(client, "register", Map.of("email", EMAIL, "username", USERNAME, "password", "TestPassword1!"))
                     .expectBody().jsonPath("$.message").isEqualTo(
@@ -83,15 +97,21 @@ class AuthEmailWebhookTest {
             String resetToken = assertWebhook(requests, RESET_PATH, "resetToken");
             assertThat(resetToken).isEqualTo(user.getResetPasswordToken());
 
-            if (webhookStatus == 503) {
-                await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(output.getAll())
-                        .contains("operation=register userId=42 failure=503",
-                                "operation=resend-verification userId=42 failure=503",
-                                "operation=forgot-password userId=42 failure=503")
-                        .doesNotContain(baseUrl, EMAIL, registrationToken, resendToken, resetToken,
-                                "WebClientResponseException"));
-            } else {
+            if (webhookStatus == 204) {
                 assertThat(output.getAll()).doesNotContain("Auth email webhook failed");
+            } else {
+                String failure = webhookStatus == 503 ? "503 cause=none"
+                        : "WebClientRequestException cause=PrematureCloseException";
+                String logPrefix = "Auth email webhook failed ";
+                await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                    String logs = output.getAll();
+                    assertThat(logs.lines().filter(line -> line.contains(logPrefix))
+                            .map(line -> line.substring(line.indexOf(logPrefix) + logPrefix.length())))
+                            .containsExactlyInAnyOrder("operation=register userId=42 failure=" + failure,
+                                    "operation=resend-verification userId=42 failure=" + failure,
+                                    "operation=forgot-password userId=42 failure=" + failure);
+                    assertThat(logs).doesNotContain(baseUrl, EMAIL, registrationToken, resendToken, resetToken);
+                });
             }
         } finally {
             server.stop(0);

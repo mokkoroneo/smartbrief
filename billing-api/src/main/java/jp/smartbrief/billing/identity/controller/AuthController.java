@@ -49,8 +49,8 @@ public class AuthController {
             "ご入力のメールアドレスが登録されている場合、パスワード再設定用のメールを送信しました。";
     private static final String RESEND_VERIFICATION_UNIFORM_MESSAGE =
             "ご入力のメールアドレスが未認証で登録されている場合、認証メールを再送しました。受信トレイをご確認ください。";
-    private static final String DEFAULT_EMAIL_WEBHOOK_URL = "http://n8n_server:5678/webhook/send-email";
-    private static final String DEFAULT_VERIFY_WEBHOOK_URL = "http://n8n_server:5678/webhook/webhook/verify-email";
+    private static final String DEFAULT_EMAIL_WEBHOOK_URL = "http://n8n:5678/webhook/send-email";
+    private static final String DEFAULT_VERIFY_WEBHOOK_URL = "http://n8n:5678/webhook/webhook/verify-email";
     private static final Duration WEBHOOK_TIMEOUT = Duration.ofSeconds(4);
 
     private final UserRepository userRepository;
@@ -86,7 +86,10 @@ public class AuthController {
                 String failure = ex instanceof WebClientResponseException response
                         ? Integer.toString(response.getStatusCode().value())
                         : ex.getClass().getSimpleName();
-                log.error("Auth email webhook failed operation={} userId={} failure={}", operation, user.getId(), failure);
+                Throwable cause = ex.getCause();
+                String causeClass = cause == null ? "none" : cause.getClass().getSimpleName();
+                log.error("Auth email webhook failed operation={} userId={} failure={} cause={}",
+                        operation, user.getId(), failure, causeClass);
                 return Mono.empty();
             });
     }
