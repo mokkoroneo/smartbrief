@@ -33,8 +33,7 @@ public class AuthRateLimitFilter implements WebFilter {
         "/api/v1/auth/login",
         "/api/v1/auth/register",
         "/api/v1/auth/forgot-password",
-        "/api/v1/auth/resend-verification",
-        "/api/v1/line/link"
+        "/api/v1/auth/resend-verification"
     );
 
     private static final String ENDPOINT_GROUP_KEY = "AUTH_GROUP";
