@@ -194,12 +194,15 @@ class DailyStore:
         with self.owned(day, owner) as (cur, slot):
             if slot["stage"] != "validate":
                 raise RuntimeError("publish_state")
-            keys = ("japanese_title", "summary_300", "summary_hq", "catchphrase", "insight", "translated_text")
+            catchphrase = data["catchphrase"]
+            if not catchphrase.startswith("【完訳】"):
+                catchphrase = "【完訳】 " + catchphrase
             self.execute(cur, """
                 UPDATE aozora_db.works
                 SET title=%s,summary_short=%s,summary_long=%s,catchphrase=%s,insight=%s,body_text=%s,is_hq=1
                 WHERE work_id=%s AND category='TRANSLATION' AND is_hq IS NULL
-            """, (*[data[k] for k in keys], slot["work_id"]))
+            """, (data["japanese_title"], data["summary_300"], data["summary_hq"], catchphrase,
+                  data["insight"], data["translated_text"], slot["work_id"]))
             if cur.rowcount != 1:
                 raise RuntimeError("publish_target")
             self.set_visibility(cur, slot["work_id"], "show_in_list")

@@ -6,6 +6,7 @@ from hmac import compare_digest
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -46,10 +47,13 @@ def meaning_query(summary):
     return "".join(units[:2]).strip()[:400]
 
 
-def notice_payload(day, event, candidate_id, work_id, stage, state_code=None):
-    return {"event": event, "idempotency_key": f"wikisource-daily:{day.isoformat()}:{event}",
-            "slot_date": day.isoformat(), "candidate_id": candidate_id, "work_id": work_id,
-            "stage": stage, "state_code": state_code}
+def notice_payload(day, event, candidate_id, work_id, stage, state_code=None, *, title=None):
+    payload = {"event": event, "idempotency_key": f"wikisource-daily:{day.isoformat()}:{event}",
+               "slot_date": day.isoformat(), "candidate_id": candidate_id, "work_id": work_id,
+               "stage": stage, "state_code": state_code}
+    if title is not None:
+        payload["title"] = title
+    return payload
 
 
 class InternalServices:
@@ -112,20 +116,25 @@ class InternalServices:
         return meaning_query(work["summary_short"]) if work else ""
 
     def notify(self, day, candidate, work_id):
-        self.deliver(notice_payload(day, "publication_complete", candidate["candidate_id"], work_id, "complete"))
+        work = self.store.published_summary(work_id)
+        if not work:
+            raise RuntimeError("published work unavailable")
+        self.deliver(notice_payload(day, "publication_complete", candidate["candidate_id"], work_id, "complete",
+                                    "publication_complete", title=work["title"]))
 
     def deliver(self, payload):
         if self.notice is None:
             raise RuntimeError("notice receiver unavailable")
-        path, token = self.notice
         try:
-            status, result = self.request("n8n_server", 5678, path,
-                                          headers={"Authorization": "Bearer " + token,
+            status, result = self.request("wikisource-notice", 8080, "/v1/wikisource/notice",
+                                          headers={"Authorization": "Bearer " + self.notice,
                                                    "Idempotency-Key": payload["idempotency_key"]},
                                           body=payload, timeout=20)
         except Exception:
             raise NotificationUnknown() from None
-        if status in {200, 202} and result == {"accepted": True, "idempotency_key": payload["idempotency_key"]}:
+        if (status == 200 and type(result) is dict and result.get("accepted") is True
+                and result.get("idempotency_key") == payload["idempotency_key"]
+                and type(result.get("duplicate")) is bool):
             return
         if status in {400, 401, 403, 404, 422}:
             raise RuntimeError("notice rejected")
@@ -282,12 +291,7 @@ def main():
                              ssl_verify_identity=False) as connection:
             yield MySQLDailyStore(connection)
 
-    notice = None
-    if os.getenv("WIKISOURCE_NOTICE_PATH_FILE"):
-        path = secret("WIKISOURCE_NOTICE_PATH")
-        if not re.fullmatch(r"/webhook/[a-zA-Z0-9_-]+", path):
-            raise ValueError("invalid notice configuration")
-        notice = path, secret("WIKISOURCE_NOTICE_TOKEN")
+    notice = secret("WIKISOURCE_NOTICE_TOKEN") if os.getenv("WIKISOURCE_NOTICE_TOKEN_FILE") else None
     live = os.getenv("WIKISOURCE_LIVE_ENABLED") == "1"
     if live and notice is None:
         raise ValueError("live execution requires a notice receiver")
@@ -297,7 +301,8 @@ def main():
     if live:
         with store() as db:
             db.recover_interrupted(datetime.now(timezone.utc).replace(tzinfo=None), startup=True)
-    Server(("0.0.0.0", 8080), handler_for(bridge)).serve_forever()
+    logging.basicConfig(level=logging.INFO)
+    Server(("10.10.0.241", 8080), handler_for(bridge)).serve_forever()
 
 
 if __name__ == "__main__":

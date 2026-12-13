@@ -133,12 +133,25 @@ class DailyTests(unittest.TestCase):
         self.services.fail_title = True
         with self.assertLogs("daily_run", level="INFO") as logs:
             self.assertEqual(self.run_slot(), "complete")
-        self.assertIn("unavailable", logs.output[0])
+        self.assertTrue(any("reference_title_rank" in line and "unavailable" in line for line in logs.output))
         self.assertEqual(self.slot(), ("complete", 1, 0, "sent", None))
         self.assertEqual(self.visibility(), "show_in_list")
         self.assertEqual(self.services.queries, ["物語の意味を表す照会",
                                                  OUT["japanese_title"] + " " + OUT["summary_300"],
                                                  OUT["japanese_title"]])
+
+    def test_publication_adds_badge_after_catchphrase_length_validation(self):
+        phrase = "鐘" * 45
+        self.services.runner_responses = [("OK", raw({**OUT, "catchphrase": phrase}))]
+        self.assertEqual(self.run_slot(), "complete")
+        self.assertEqual(self.db.execute("SELECT catchphrase FROM aozora_db.works").fetchone(),
+                         ("【完訳】 " + phrase,))
+
+    def test_publication_preserves_existing_full_translation_badge(self):
+        phrase = "【完訳】 " + OUT["catchphrase"]
+        self.services.runner_responses = [("OK", raw({**OUT, "catchphrase": phrase}))]
+        self.assertEqual(self.run_slot(), "complete")
+        self.assertEqual(self.db.execute("SELECT catchphrase FROM aozora_db.works").fetchone(), (phrase,))
 
     def test_02_german_noop(self):
         self.assertEqual(self.run_slot(date(2026, 12, 14)), "noop")

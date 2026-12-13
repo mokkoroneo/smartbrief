@@ -1,0 +1,28 @@
+services:
+  wikisource-daily-bridge:
+    image: wikisource-daily-bridge:g33b2-badge
+    environment:
+      WIKISOURCE_LIVE_ENABLED: "1"
+      WIKISOURCE_NOTICE_TOKEN_FILE: /run/notice/token
+    volumes:
+      - ./.wikisource-notice-private/token:/run/notice/token:ro
+  wikisource-notice:
+    image: wikisource-daily-bridge:g33b2-notice
+    container_name: wikisource-notice
+    entrypoint: ["/python", "/wikisource/notice_receiver.py"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      WIKISOURCE_NOTICE_TOKEN_FILE: /run/notice/token
+      WIKISOURCE_DISCORD_URL_FILE: /run/notice/discord
+    volumes:
+      - ./.wikisource-notice-private/token:/run/notice/token:ro
+      - ./.wikisource-notice-private/discord:/run/notice/discord:ro
+      - ./.wikisource-notice-private/state:/notice-state
+    networks:
+      n8n_data_ai_net:
+        ipv4_address: 10.10.0.242
