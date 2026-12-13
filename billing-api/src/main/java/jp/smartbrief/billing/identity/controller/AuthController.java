@@ -1,6 +1,8 @@
 package jp.smartbrief.billing.identity.controller;
 
+import java.net.URI;
 import java.security.Principal;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.Map;
@@ -11,14 +13,18 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.lang.NonNull;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.server.reactive.ServerHttpResponse;
 
@@ -27,6 +33,7 @@ import jp.smartbrief.billing.identity.repository.UserRepository;
 import jp.smartbrief.billing.shared.security.JwtUtil;
 import lombok.extern.slf4j.Slf4j;
 import reactor.core.publisher.Mono;
+import reactor.netty.http.client.HttpClient;
 
 /**
  * 認証 API コントローラー
@@ -42,22 +49,46 @@ public class AuthController {
             "ご入力のメールアドレスが登録されている場合、パスワード再設定用のメールを送信しました。";
     private static final String RESEND_VERIFICATION_UNIFORM_MESSAGE =
             "ご入力のメールアドレスが未認証で登録されている場合、認証メールを再送しました。受信トレイをご確認ください。";
+    private static final String DEFAULT_EMAIL_WEBHOOK_URL = "http://n8n_server:5678/webhook/send-email";
+    private static final String DEFAULT_VERIFY_WEBHOOK_URL = "http://n8n_server:5678/webhook/webhook/verify-email";
+    private static final Duration WEBHOOK_TIMEOUT = Duration.ofSeconds(4);
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtUtil jwtUtil;
-    private final WebClient webClient = WebClient.create();
-    
-    @Value("${n8n.webhook.email:https://n8n.smartbrief.jp/webhook/send-email}")
-    private String n8nEmailWebhookUrl;
+    private final WebClient webClient = WebClient.builder()
+            .clientConnector(new ReactorClientHttpConnector(HttpClient.create().disableRetry(true)))
+            .build();
+    private final String n8nEmailWebhookUrl;
+    private final String n8nVerifyEmailWebhookUrl;
 
-    @Value("${n8n.webhook.verify:https://n8n.smartbrief.jp/webhook/webhook/verify-email}")
-    private String n8nVerifyEmailWebhookUrl;
-
-    public AuthController(UserRepository userRepository, PasswordEncoder passwordEncoder, JwtUtil jwtUtil) {
+    public AuthController(UserRepository userRepository, PasswordEncoder passwordEncoder, JwtUtil jwtUtil,
+            @Value("${n8n.webhook.email:" + DEFAULT_EMAIL_WEBHOOK_URL + "}") String emailWebhookUrl,
+            @Value("${n8n.webhook.verify:" + DEFAULT_VERIFY_WEBHOOK_URL + "}") String verifyWebhookUrl) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtUtil = jwtUtil;
+        this.n8nEmailWebhookUrl = StringUtils.hasText(emailWebhookUrl) ? emailWebhookUrl.trim() : DEFAULT_EMAIL_WEBHOOK_URL;
+        this.n8nVerifyEmailWebhookUrl = StringUtils.hasText(verifyWebhookUrl) ? verifyWebhookUrl.trim() : DEFAULT_VERIFY_WEBHOOK_URL;
+    }
+
+    private Mono<Void> sendEmailWebhook(String operation, String url, User user, String tokenKey, String token) {
+        return Mono.defer(() -> webClient.post()
+                .uri(Objects.requireNonNull(URI.create(url)))
+                .contentType(Objects.requireNonNull(MediaType.APPLICATION_JSON))
+                .bodyValue(Map.of("email", user.getEmail(), "username", user.getUsername(), tokenKey, token))
+                .retrieve()
+                .onStatus(status -> !status.is2xxSuccessful(), ClientResponse::createException)
+                .toBodilessEntity()
+                .then())
+            .timeout(WEBHOOK_TIMEOUT)
+            .onErrorResume(ex -> {
+                String failure = ex instanceof WebClientResponseException response
+                        ? Integer.toString(response.getStatusCode().value())
+                        : ex.getClass().getSimpleName();
+                log.error("Auth email webhook failed operation={} userId={} failure={}", operation, user.getId(), failure);
+                return Mono.empty();
+            });
     }
 
     // --- ヘルパーメソッド: JSON形式のレスポンスを作成 ---
@@ -151,21 +182,8 @@ public class AuthController {
                         
                         return userRepository.save(newUser)
                             .flatMap(savedUser -> {
-                                webClient
-                                    .post()
-                                    .uri(Objects.requireNonNull(n8nVerifyEmailWebhookUrl))
-                                    .contentType(Objects.requireNonNull(MediaType.APPLICATION_JSON)) // ★ラップ
-                                    .bodyValue(Objects.requireNonNull(Map.of(
-                                        "email", savedUser.getEmail(),
-                                        "username", savedUser.getUsername(),
-                                        "verification_token", token
-                                    )))
-                                    .retrieve()
-                                    .toBodilessEntity()
-                                    .subscribe(
-                                        unused -> {},
-                                        ex -> log.error("Failed to send registration verification webhook for userId={}", savedUser.getId(), ex)
-                                    );
+                                sendEmailWebhook("register", n8nVerifyEmailWebhookUrl, savedUser, "verification_token", token)
+                                    .subscribe();
 
                                 return Mono.just(createResponse("仮登録が完了しました。送信されたメール内のリンクをクリックして認証を完了してください。", HttpStatus.OK));
                             });
@@ -210,22 +228,8 @@ public class AuthController {
                 user.setResetPasswordExpiresAt(LocalDateTime.now().plusHours(1));
 
                 return userRepository.save(user)
-                    .flatMap(savedUser -> webClient
-                        .post()
-                        .uri(Objects.requireNonNull(n8nEmailWebhookUrl))
-                        .contentType(Objects.requireNonNull(MediaType.APPLICATION_JSON))
-                        .bodyValue(Objects.requireNonNull(Map.of(
-                            "email", savedUser.getEmail(),
-                            "username", savedUser.getUsername(),
-                            "resetToken", token
-                        )))
-                        .retrieve()
-                        .toBodilessEntity()
-                        .thenReturn(createResponse(FORGOT_PASSWORD_UNIFORM_MESSAGE, HttpStatus.OK))
-                        .onErrorResume(ex -> {
-                            log.error("Failed to send password reset webhook for userId={}", savedUser.getId(), ex);
-                            return Mono.just(createResponse(FORGOT_PASSWORD_UNIFORM_MESSAGE, HttpStatus.OK));
-                        }));
+                    .flatMap(savedUser -> sendEmailWebhook("forgot-password", n8nEmailWebhookUrl, savedUser, "resetToken", token)
+                        .thenReturn(createResponse(FORGOT_PASSWORD_UNIFORM_MESSAGE, HttpStatus.OK)));
             })
             .switchIfEmpty(Mono.just(createResponse(FORGOT_PASSWORD_UNIFORM_MESSAGE, HttpStatus.OK)));
     }
@@ -281,21 +285,8 @@ public class AuthController {
 
                 return userRepository.save(user)
                     .flatMap(savedUser -> {
-                        webClient
-                            .post()
-                            .uri(Objects.requireNonNull(n8nVerifyEmailWebhookUrl))
-                            .contentType(Objects.requireNonNull(MediaType.APPLICATION_JSON))
-                            .bodyValue(Objects.requireNonNull(Map.of(
-                                "email", savedUser.getEmail(),
-                                "username", savedUser.getUsername(),
-                                "verification_token", newToken
-                            )))
-                            .retrieve()
-                            .toBodilessEntity()
-                            .subscribe(
-                                unused -> {},
-                                ex -> log.error("Failed to send resend-verification webhook for userId={}", savedUser.getId(), ex)
-                            );
+                        sendEmailWebhook("resend-verification", n8nVerifyEmailWebhookUrl, savedUser, "verification_token", newToken)
+                            .subscribe();
 
                         return Mono.just(createResponse(RESEND_VERIFICATION_UNIFORM_MESSAGE, HttpStatus.OK));
                     });
