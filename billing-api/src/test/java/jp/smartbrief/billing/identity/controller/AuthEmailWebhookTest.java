@@ -35,7 +35,7 @@ import tools.jackson.databind.json.JsonMapper;
 class AuthEmailWebhookTest {
     private static final String EMAIL = "auth-user@example.test";
     private static final String USERNAME = "auth-user";
-    private static final String VERIFY_PATH = "/webhook/webhook/verify-email";
+    private static final String VERIFY_PATH = "/webhook/verify-email";
     private static final String RESET_PATH = "/webhook/send-email";
 
     private static final int DISCONNECT_WITHOUT_RESPONSE = 0;
