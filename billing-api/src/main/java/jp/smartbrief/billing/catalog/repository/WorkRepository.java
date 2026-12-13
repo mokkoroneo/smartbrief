@@ -81,6 +81,9 @@ public interface WorkRepository extends ReactiveCrudRepository<Work, Integer> {
     @Query(LIST_VISIBLE + " AND w.work_id IN (:ids)")
     Flux<Work> findVisibleWorksByIds(List<Integer> ids);
 
+    @Query(LIST_VISIBLE + " AND w.category = 'TRANSLATION' AND w.title = :title ORDER BY w.work_id ASC LIMIT :limit")
+    Flux<Work> findVisibleTranslationsByExactTitle(String title, int limit);
+
     @Query(LIST_VISIBLE + KEYWORD + " ORDER BY w.work_id ASC" + PAGE)
     Flux<Work> searchByKeyword(String keyword, int limit, int offset);
 

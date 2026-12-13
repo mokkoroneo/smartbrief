@@ -69,7 +69,8 @@ class WorkRepositoryIntegrationTest {
     @AfterEach
     void deleteWorks() {
         execute("DELETE FROM works WHERE work_id IN (95001, 95002, 95003, 95004, 95005, 95006)");
-        execute("DELETE FROM aozora_db.works WHERE work_id IN (95001, 95002, 95003, 95004, 95005, 95006)");
+        execute("DELETE FROM aozora_db.work_listing_state WHERE work_id BETWEEN 95007 AND 95014");
+        execute("DELETE FROM aozora_db.works WHERE work_id BETWEEN 95001 AND 95014");
     }
 
     @Test
@@ -82,6 +83,33 @@ class WorkRepositoryIntegrationTest {
             assertThat(work.getSummary300()).isEqualTo("Short summary");
             assertThat(work.getBodyText()).isNull();
         });
+    }
+
+    @Test
+    void exactTitleSearchReturnsOnlyPublishedTranslationsInIdOrder() {
+        execute("""
+                INSERT INTO aozora_db.works (work_id, title, original_title, category, is_hq, body_text)
+                VALUES (95007, '邦題%_', NULL, 'TRANSLATION', 1, '訳文'),
+                       (95008, '邦題%_', NULL, 'TRANSLATION', 1, '別の訳文'),
+                       (95009, '邦題%_', NULL, 'Gutenberg', 1, '訳文'),
+                       (95010, '邦題%_', NULL, 'TRANSLATION', 1, '訳文'),
+                       (95011, '邦題%_', NULL, 'TRANSLATION', 0, '訳文'),
+                       (95012, '邦題%_', NULL, 'TRANSLATION', 1, NULL),
+                       (95013, '邦題続編', '邦題%_', 'TRANSLATION', 1, '訳文'),
+                       (95014, '邦題%_', NULL, 'TRANSLATION', 1, '訳文')
+                """);
+        execute("""
+                INSERT INTO aozora_db.work_listing_state (work_id, listing_policy)
+                VALUES (95008, 'show_in_list'), (95007, 'show_in_list'), (95009, 'show_in_list'),
+                       (95010, 'hide_alt_edition'), (95011, 'show_in_list'), (95012, 'show_in_list'),
+                       (95013, 'show_in_list')
+                """);
+
+        var matches = workRepository.findVisibleTranslationsByExactTitle("邦題%_", 10).collectList().block(TIMEOUT);
+        assertThat(matches).extracting(Work::getId).containsExactly(95007, 95008);
+
+        var limited = workRepository.findVisibleTranslationsByExactTitle("邦題%_", 1).collectList().block(TIMEOUT);
+        assertThat(limited).extracting(Work::getId).containsExactly(95007);
     }
 
     @Test

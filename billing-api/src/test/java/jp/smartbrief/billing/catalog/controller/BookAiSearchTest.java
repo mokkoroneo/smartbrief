@@ -26,6 +26,7 @@ import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.ExchangeFunction;
 import org.springframework.web.reactive.function.client.WebClient;
 
+import jp.smartbrief.billing.catalog.domain.Work;
 import jp.smartbrief.billing.catalog.repository.UserBookHistoryRepository;
 import jp.smartbrief.billing.catalog.repository.UserFavoriteRepository;
 import jp.smartbrief.billing.catalog.repository.WorkRepository;
@@ -38,6 +39,7 @@ import reactor.core.publisher.Mono;
 @SpringJUnitConfig(BookAiSearchTest.WebConfig.class)
 class BookAiSearchTest {
     private static final String SEARCH_PATH = "/api/v1/books/search/ai";
+    private static final String TITLE = "邦題";
 
     @Configuration(proxyBeanMethods = false)
     @EnableWebFlux
@@ -69,6 +71,7 @@ class BookAiSearchTest {
     @BeforeEach
     void setUp() {
         client = WebTestClient.bindToApplicationContext(context).build();
+        when(workRepository.findVisibleTranslationsByExactTitle(TITLE, 10)).thenReturn(Flux.empty());
     }
 
     @Test
@@ -83,6 +86,7 @@ class BookAiSearchTest {
     @Test
     void upstreamHttpErrorReturnsServerError() {
         searchApiReturns(HttpStatus.INTERNAL_SERVER_ERROR, "upstream failure details");
+        when(workRepository.findVisibleTranslationsByExactTitle(TITLE, 10)).thenReturn(Flux.just(work(67143)));
 
         expectSearchError();
     }
@@ -110,6 +114,48 @@ class BookAiSearchTest {
         expectSearchError();
     }
 
+    @Test
+    void titleLookupErrorReturnsServerErrorEvenWithoutVectorMatches() {
+        searchApiReturns(HttpStatus.OK, "[]");
+        when(workRepository.findVisibleTranslationsByExactTitle(TITLE, 10))
+                .thenReturn(Flux.error(new IllegalStateException("title lookup failure")));
+
+        expectSearchError();
+    }
+
+    @Test
+    void exactTitleMatchesLeadWithoutDuplicatesAndKeepVectorMetadataWithinTenResults() {
+        searchApiReturns(HttpStatus.OK, """
+                [{"id":1},{"id":2},{"id":67144,"score":0.75,"aiReason":"推薦理由"},{"id":3},{"id":4},
+                 {"id":5},{"id":6},{"id":7},{"id":8},{"id":9}]
+                """);
+        when(workRepository.findVisibleTranslationsByExactTitle(TITLE, 10))
+                .thenReturn(Flux.just(work(67143), work(67144)));
+        when(workRepository.findVisibleWorksByIds(List.of(1, 2, 67144, 3, 4, 5, 6, 7, 8, 9)))
+                .thenReturn(Flux.just(work(9), work(8), work(7), work(6), work(5), work(4),
+                        work(3), work(67144), work(2), work(1)));
+
+        search("  " + TITLE + "  ").expectStatus().isOk().expectBody()
+                .jsonPath("$[*].id").isEqualTo(List.of(67143, 67144, 1, 2, 3, 4, 5, 6, 7, 8))
+                .jsonPath("$[0].matchScore").doesNotExist()
+                .jsonPath("$[0].aiReason").doesNotExist()
+                .jsonPath("$[1].matchScore").isEqualTo(0.75)
+                .jsonPath("$[1].aiReason").isEqualTo("推薦理由");
+    }
+
+    @Test
+    void exactTitleMatchIsReturnedWhenVectorSearchSucceedsWithNoMatches() {
+        searchApiReturns(HttpStatus.OK, "[]");
+        when(workRepository.findVisibleTranslationsByExactTitle(TITLE, 10)).thenReturn(Flux.just(work(67143)));
+
+        search().expectStatus().isOk().expectBody()
+                .jsonPath("$[*].id").isEqualTo(List.of(67143));
+    }
+
+    private Work work(int id) {
+        return Work.builder().id(id).title(TITLE).build();
+    }
+
     private void searchApiReturns(HttpStatus status, String body) {
         useUpstream(request -> Mono.just(ClientResponse.create(status)
                 .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
@@ -123,7 +169,11 @@ class BookAiSearchTest {
     }
 
     private WebTestClient.ResponseSpec search() {
-        return client.get().uri(SEARCH_PATH + "?q=test").exchange();
+        return search(TITLE);
+    }
+
+    private WebTestClient.ResponseSpec search(String query) {
+        return client.get().uri(SEARCH_PATH + "?q={q}", query).exchange();
     }
 
     private void expectSearchError() {
