@@ -15,7 +15,8 @@ def run_day(store, services, archive_root, *, day=None, now=None, resume=False):
     """Run an eligible slot. A live adapter must enforce the internal service contracts."""
     started = now or datetime.now(timezone.utc)
     day = day or started.astimezone(JST).date()
-    owner, stage = store.claim(day, started.astimezone(timezone.utc).replace(tzinfo=None))
+    owner, stage = store.claim(day, started.astimezone(timezone.utc).replace(tzinfo=None),
+                               resume_stage=resume if isinstance(resume, str) else None)
     if owner is None:
         return stage
 
@@ -30,6 +31,9 @@ def run_day(store, services, archive_root, *, day=None, now=None, resume=False):
         slot, candidate = store.load(day, owner)
         stage = slot["stage"]
         wid = slot["work_id"]
+        if slot["last_error"] == "notification_unknown":
+            advance(release=True)
+            return "notification_unknown"
         if slot["last_error"] in {"index_failed", "search_failed", "notification_failed"} and not resume:
             advance(release=True)
             return stage
@@ -115,7 +119,7 @@ def run_day(store, services, archive_root, *, day=None, now=None, resume=False):
             except Exception:
                 store.hide_after_index_error(day, owner, error)
                 return "index"
-            advance(stage="notify", index_pending=0, last_error=None)
+            advance(stage="notify", index_pending=0, last_error=None, notification="pending")
             try:
                 results = services.search_top_ten(work["title"])[:10]
                 rank = results.index(wid) + 1 if wid in results else "outside_top_10"
@@ -126,6 +130,9 @@ def run_day(store, services, archive_root, *, day=None, now=None, resume=False):
             advance(stage="notifying")
             try:
                 services.notify(day, candidate, wid)
+            except NotificationUnknown:
+                advance(stage="notify", notification="failed", last_error="notification_unknown", release=True)
+                return "notification_unknown"
             except Exception:
                 advance(stage="notify", notification="failed", last_error="notification_failed", release=True)
                 return "notify"
@@ -133,3 +140,7 @@ def run_day(store, services, archive_root, *, day=None, now=None, resume=False):
             return "complete"
         else:
             raise RuntimeError("unexpected_daily_stage")
+
+
+class NotificationUnknown(Exception):
+    """Delivery may already have happened; require operator reconciliation."""

@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
+import re
 from uuid import uuid4
 
 JST = timezone(timedelta(hours=9))
@@ -22,10 +23,13 @@ class DailyStore:
         self.lock = "" if sqlite else " FOR UPDATE"
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, *, read_only=False):
         cursor = self.connection.cursor()
         try:
-            cursor.execute("BEGIN IMMEDIATE" if self.sqlite else "START TRANSACTION")
+            if self.sqlite:
+                cursor.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
+            else:
+                cursor.execute("START TRANSACTION READ ONLY" if read_only else "START TRANSACTION")
             yield cursor
             self.connection.commit()
         except BaseException:
@@ -51,31 +55,69 @@ class DailyStore:
             WHERE slot_date=%s
         """ + self.lock, (day,))
 
-    def claim(self, day, now):
+    def eligible_candidate(self, cur, language, *, locked):
+        query = """
+            SELECT c.candidate_id FROM classical_catalog.foreign_candidate c
+            WHERE c.source_language COLLATE utf8mb4_unicode_ci=%s
+              AND c.status='ready' AND c.work_id IS NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM classical_catalog.work_source s
+                WHERE s.source COLLATE utf8mb4_unicode_ci=c.source COLLATE utf8mb4_unicode_ci
+                  AND s.source_language COLLATE utf8mb4_unicode_ci=c.source_language COLLATE utf8mb4_unicode_ci
+                  AND s.source_id COLLATE utf8mb4_unicode_ci=c.source_id COLLATE utf8mb4_unicode_ci
+              )
+            ORDER BY c.candidate_id LIMIT 1
+        """
+        if self.sqlite:
+            query = query.replace(" COLLATE utf8mb4_unicode_ci", "")
+        return self.one(cur, query + (self.lock if locked else ""), (language,))
+
+    def preview(self, day):
+        language = priority(day)
+        with self.transaction(read_only=True) as cur:
+            chosen = self.eligible_candidate(cur, language, locked=False)
+        return {"slot_date": day.isoformat(), "language": language,
+                "stage": "candidate_ready" if chosen else "noop",
+                "candidate_id": chosen["candidate_id"] if chosen else None}
+
+    def status(self, day):
+        with self.transaction(read_only=True) as cur:
+            row = self.one(cur, """
+                SELECT priority_language AS language,stage,candidate_id,work_id,attempt,
+                       index_pending,notification,last_error
+                FROM classical_catalog.foreign_daily_slot WHERE slot_date=%s
+            """, (day,))
+        return {"slot_date": day.isoformat(), **(row or {})}
+
+    def published_summary(self, work_id):
+        with self.transaction(read_only=True) as cur:
+            return self.one(cur, """
+                SELECT w.title,w.summary_short FROM aozora_db.works w
+                JOIN aozora_db.work_listing_state l USING (work_id)
+                WHERE w.work_id=%s AND w.category='TRANSLATION' AND w.is_hq=1
+                  AND w.body_text_len>0 AND l.listing_policy='show_in_list'
+            """, (work_id,))
+
+    def claim(self, day, now, *, resume_stage=None):
         owner = uuid4().bytes
         with self.transaction() as cur:
-            conflict = ("ON CONFLICT(slot_date) DO NOTHING" if self.sqlite
-                        else "ON DUPLICATE KEY UPDATE slot_date=foreign_daily_slot.slot_date")
-            self.execute(cur, """
-                INSERT INTO classical_catalog.foreign_daily_slot (slot_date,priority_language,stage)
-                VALUES (%s,%s,'allocate')
-            """ + conflict, (day, priority(day)))
+            if resume_stage is None:
+                conflict = ("ON CONFLICT(slot_date) DO NOTHING" if self.sqlite
+                            else "ON DUPLICATE KEY UPDATE slot_date=foreign_daily_slot.slot_date")
+                self.execute(cur, """
+                    INSERT INTO classical_catalog.foreign_daily_slot (slot_date,priority_language,stage)
+                    VALUES (%s,%s,'allocate')
+                """ + conflict, (day, priority(day)))
             slot = self.locked_slot(cur, day)
+            if slot is None or (resume_stage is not None and slot["stage"] != resume_stage):
+                return None, "resume_stage_mismatch"
             until = slot["lease_until"]
             if isinstance(until, str):
                 until = datetime.fromisoformat(until)
             if slot["stage"] in IN_FLIGHT | TERMINAL or (until and until > now):
                 return None, slot["stage"]
             if slot["stage"] == "allocate":
-                candidate = self.one(cur, """
-                    SELECT c.candidate_id FROM classical_catalog.foreign_candidate c
-                    WHERE c.source_language=%s AND c.status='ready' AND c.work_id IS NULL
-                      AND NOT EXISTS (
-                        SELECT 1 FROM classical_catalog.work_source s
-                        WHERE s.source=c.source AND s.source_language=c.source_language AND s.source_id=c.source_id
-                      )
-                    ORDER BY c.candidate_id LIMIT 1
-                """ + self.lock, (slot["priority_language"],))
+                candidate = self.eligible_candidate(cur, slot["priority_language"], locked=True)
                 if candidate is None:
                     self.update_slot(cur, day, stage="noop")
                     return None, "noop"
@@ -194,3 +236,95 @@ class DailyStore:
             self.set_visibility(cur, slot["work_id"], "hide_alt_edition")
             self.update_slot(cur, day, stage="index", index_pending=1, last_error=error,
                              lease_owner=None, lease_until=None)
+
+    def recover_interrupted(self, now, *, startup=False):
+        """Reconcile durable stages after the sole bridge process exits or a lease expires."""
+        with self.transaction() as cur:
+            self.execute(cur, """
+                SELECT slot_date FROM classical_catalog.foreign_daily_slot
+                WHERE lease_owner IS NOT NULL AND (%s OR lease_until <= %s)
+                  AND stage IN ('translating','index','indexing','search','notifying')
+                ORDER BY slot_date
+            """ + self.lock, (startup, now))
+            days = [row[0] for row in cur.fetchall()]
+            for day in days:
+                slot = self.locked_slot(cur, day)
+                fields = {"lease_owner": None, "lease_until": None}
+                if slot["stage"] == "translating":
+                    fields.update(stage="translate_unknown", last_error="runner_result_unknown")
+                elif slot["stage"] == "notifying":
+                    fields.update(stage="notify", notification="failed", last_error="notification_unknown")
+                else:
+                    listing = self.one(cur, """
+                        SELECT listing_policy FROM aozora_db.work_listing_state WHERE work_id=%s
+                    """ + self.lock, (slot["work_id"],))
+                    if not listing or listing["listing_policy"] not in {"show_in_list", "hide_alt_edition"}:
+                        raise RuntimeError("listing_target")
+                    if listing["listing_policy"] == "show_in_list":
+                        self.set_visibility(cur, slot["work_id"], "hide_alt_edition")
+                    error = "search_failed" if slot["stage"] == "search" else "index_failed"
+                    fields.update(stage="index", index_pending=1, last_error=error)
+                self.update_slot(cur, day, **fields)
+            return len(days)
+
+    def reconcile_notification(self, day, *, delivered):
+        with self.transaction() as cur:
+            slot = self.locked_slot(cur, day)
+            if not slot or slot["stage"] != "notify" or slot["last_error"] != "notification_unknown":
+                return False
+            if slot["lease_owner"] is not None:
+                return False
+            if delivered:
+                self.execute(cur, """
+                    UPDATE classical_catalog.foreign_candidate SET status='complete'
+                    WHERE candidate_id=%s
+                """, (slot["candidate_id"],))
+                self.update_slot(cur, day, stage="complete", notification="sent", last_error=None)
+            else:
+                self.update_slot(cur, day, last_error="notification_failed")
+            return True
+
+    def reserve_intervention(self, day, *, explicit=False):
+        owner = uuid4().bytes
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        with self.transaction() as cur:
+            slot = self.locked_slot(cur, day)
+            if not slot:
+                return None
+            until = slot["lease_until"]
+            if isinstance(until, str):
+                until = datetime.fromisoformat(until)
+            if until and until > now:
+                return None
+            if slot["stage"] not in {"failed", "translate_unknown", "index"}:
+                return None
+            if explicit:
+                if slot["notification"] != "failed":
+                    return None
+            elif slot["notification"] != "pending":
+                return None
+            # Keep a failed reservation after a crash. An explicit retry reuses the delivery key.
+            self.update_slot(cur, day, notification="failed", lease_owner=owner,
+                             lease_until=now + timedelta(minutes=1))
+            return owner, slot
+
+    def finish_intervention(self, day, owner, *, delivered):
+        with self.owned(day, owner) as (cur, _):
+            self.update_slot(cur, day, notification="sent" if delivered else "failed",
+                             lease_owner=None, lease_until=None)
+
+
+class MySQLDailyStore(DailyStore):
+    """Use a DB-API MySQL connection and optionally map qualified names for isolated tests."""
+
+    def __init__(self, connection, *, catalog_schema="classical_catalog", works_schema="aozora_db"):
+        super().__init__(connection)
+        if not all(re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name)
+                   for name in (catalog_schema, works_schema)):
+            raise ValueError("invalid schema name")
+        self.schemas = {"classical_catalog": catalog_schema, "aozora_db": works_schema}
+
+    def execute(self, cursor, sql, args=()):
+        for name, target in self.schemas.items():
+            sql = sql.replace(name + ".", f"`{target}`.")
+        super().execute(cursor, sql, args)

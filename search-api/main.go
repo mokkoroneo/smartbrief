@@ -228,6 +228,9 @@ func main() {
 	}
 
 	log.Println("✅ Search API starting on :8081")
+	if err := startInternalSearchAPI(); err != nil {
+		log.Fatal(err)
+	}
 
 	// コレクション初期化
 	http.HandleFunc("/setup", func(w http.ResponseWriter, r *http.Request) {
