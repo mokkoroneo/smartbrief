@@ -1,5 +1,5 @@
 {
-  "name": "Wikisource 日次翻訳（3-3A 草案）",
+  "name": "Wikisource 日次翻訳",
   "active": false,
   "nodes": [
     {
@@ -9,7 +9,7 @@
             {
               "field": "days",
               "triggerAtHour": 7,
-              "triggerAtMinute": 0
+              "triggerAtMinute": 10
             }
           ]
         }
@@ -26,7 +26,9 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "http://127.0.0.1:1/v1/wikisource/daily",
+        "url": "http://wikisource-daily-bridge:8080/v1/wikisource/daily",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ { slot_date: $now.setZone('Asia/Tokyo').toISODate() } }}",
@@ -42,10 +44,7 @@
         260,
         0
       ],
-      "retryOnFail": false,
-      "disabled": true,
-      "notesInFlow": true,
-      "notes": "3-3B で内部ブリッジを配備・認証確認した後に接続。割当 → アーカイブ → 非公開登録 → 完訳 → 検証 → 公開 → 単一ID索引 → 検索 → 通知。結果不明の自動再送なし。"
+      "retryOnFail": false
     }
   ],
   "connections": {
@@ -67,6 +66,7 @@
     "executionTimeout": 6200,
     "saveDataErrorExecution": "none",
     "saveDataSuccessExecution": "none",
+    "saveExecutionProgress": false,
     "saveManualExecutions": false
   }
 }

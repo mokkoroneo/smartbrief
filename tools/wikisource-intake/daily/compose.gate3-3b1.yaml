@@ -1,0 +1,43 @@
+services:
+  search-api:
+    image: search-api:g33b1
+    environment:
+      WIKISOURCE_SEARCH_BIND_IP: 10.10.0.3
+      WIKISOURCE_SEARCH_TOKEN_FILE: /run/wikisource/search.token
+      WIKISOURCE_ENABLE_INDEX_WRITE: "1"
+    volumes:
+      - ./.wikisource-bridge-private/search.token:/run/wikisource/search.token:ro
+    networks:
+      n8n_data_ai_net:
+        ipv4_address: 10.10.0.3
+  wikisource-daily-bridge:
+    image: wikisource-daily-bridge:gate3-3b1
+    container_name: wikisource-daily-bridge
+    build:
+      context: ./wikisource-daily-bridge
+      dockerfile: daily/Dockerfile
+      network: none
+      pull: false
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      WIKISOURCE_LIVE_ENABLED: "0"
+      WIKISOURCE_DB_PASSWORD_FILE: /run/wikisource/mysql.password
+      WIKISOURCE_DB_CA_FILE: /run/wikisource/mysql-ca.pem
+      WIKISOURCE_BRIDGE_TOKEN_FILE: /run/wikisource/bridge.token
+      WIKISOURCE_RUNNER_TOKEN_FILE: /run/wikisource/runner.token
+      WIKISOURCE_SEARCH_TOKEN_FILE: /run/wikisource/search.token
+    volumes:
+      - ./aozora_data/wikisource_artifacts:/archive:ro
+      - ./.wikisource-bridge-private/mysql.password:/run/wikisource/mysql.password:ro
+      - ./.wikisource-bridge-private/mysql-ca.pem:/run/wikisource/mysql-ca.pem:ro
+      - ./.wikisource-bridge-private/bridge.token:/run/wikisource/bridge.token:ro
+      - ./.wikisource-bridge-private/runner.token:/run/wikisource/runner.token:ro
+      - ./.wikisource-bridge-private/search.token:/run/wikisource/search.token:ro
+    networks:
+      n8n_data_ai_net:
+        ipv4_address: 10.10.0.241
