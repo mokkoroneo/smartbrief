@@ -1,9 +1,43 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useAuthStore } from '../store/authStore';
 import { theme } from '../theme';
+
+const SESSION_REFRESH_INTERVAL_MS = 1500;
+const MAX_SESSION_REFRESH_ATTEMPTS = 5;
 
 const PaymentSuccess: React.FC = () => {
   const navigate = useNavigate();
+  const isPremium = useAuthStore((state) => state.isPremium);
+
+  useEffect(() => {
+    let active = true;
+    let attempts = 0;
+    let timer: number | undefined;
+
+    const needsRefresh = () => {
+      const { isPremium, isLoggedIn, isSessionPending } = useAuthStore.getState();
+      return !isPremium && (isLoggedIn || isSessionPending);
+    };
+
+    const refreshSession = async () => {
+      if (!active || (attempts > 0 && !needsRefresh())) return;
+
+      attempts += 1;
+      await useAuthStore.getState().resolveSession({ afterLogin: true });
+
+      if (active && attempts < MAX_SESSION_REFRESH_ATTEMPTS && needsRefresh()) {
+        timer = window.setTimeout(() => void refreshSession(), SESSION_REFRESH_INTERVAL_MS);
+      }
+    };
+
+    // Let StrictMode clean up its first effect before starting a request.
+    queueMicrotask(() => void refreshSession());
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, []);
 
   return (
     <div style={styles.wrapper}>
@@ -15,9 +49,12 @@ const PaymentSuccess: React.FC = () => {
           お申し込みありがとうございます。<br />
           プレミアムプランへの登録が完了しました。
         </p>
-        <p style={styles.subText}>
-          これより、すべての蔵書を<br/>
-          無制限にお楽しみいただけます。
+        <p style={styles.subText} role="status">
+          {isPremium ? (
+            <>これより、すべての蔵書を<br />無制限にお楽しみいただけます。</>
+          ) : (
+            'プレミアムの反映に少し時間がかかる場合があります。'
+          )}
         </p>
         <button 
           style={styles.button}
