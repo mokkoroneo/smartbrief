@@ -7,12 +7,13 @@ import re
 import tempfile
 from urllib.parse import urlsplit
 
-from extract import pinned, validate_body
+from extract import french_title, pinned, validate_body
 from mediawiki import decode_json, require, sha256
 
 
 MANIFEST_VERSION = 1
 EXTRACTOR_VERSION = "gate3-1"
+FRENCH_EXTRACTOR_VERSION = "gate3-2a2"
 ROLES = frozenset({"root", "index", "pages", "render", "evidence"})
 
 
@@ -92,7 +93,10 @@ def response_inputs(manifest, responses):
     for role, pins in (("root", [manifest["root"]]), ("index", [manifest["index"]]),
                        ("pages", manifest["pages"])):
         for pin in pins:
-            _, quality = pinned(pin, inputs[role])
+            if role == "index" and manifest["extractor_version"] == FRENCH_EXTRACTOR_VERSION:
+                _, quality = pinned(pin, inputs[role], normalize_title=french_title)
+            else:
+                _, quality = pinned(pin, inputs[role])
             require(pin["proofread_level"] == quality and (role != "pages" or type(quality) is int),
                     "archive_proofread_level")
     return [inputs["root"], inputs["index"], inputs["pages"], next(iter(inputs["render"]), None)]
@@ -103,7 +107,10 @@ def replay_inputs(root, relative):
     data = path.read_bytes()
     manifest = decode_json(data)
     require(data.endswith(b"\n") and b"\r" not in data and
-            manifest["manifest_version"] == MANIFEST_VERSION and manifest["extractor_version"] == EXTRACTOR_VERSION,
+            manifest["manifest_version"] == MANIFEST_VERSION and
+            (manifest["extractor_version"] == EXTRACTOR_VERSION or
+             (manifest["extractor_version"] == FRENCH_EXTRACTOR_VERSION and
+              manifest["source_language"] == "fr")),
             "archive_manifest_version_or_encoding")
     language = manifest["source_language"]
     source = manifest["source"]

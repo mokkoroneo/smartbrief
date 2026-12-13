@@ -10,6 +10,8 @@ python -B tools/wikisource-intake/cli.py --manifest pins.json --root-response ro
 
 保存応答は MediaWiki `action=query` の `formatversion=2` で、各ページの版・本文（main slot）と、本文参照ページの校正レベルを含める。応答ファイルオプションは区分ごとに複数指定できる。仏語には固定ルートの `action=parse` 応答（`text` と `wikitext` を含む）が必要。CLI は指定ファイルを読み取る。MediaWiki HTTP クライアントは取得処理から個別に利用する。
 
+仏語の新規抽出は `gate3-2a2` を使用する。固定ウィキテキストと集成レンダーを照合し、見出し、詩行と連、原印刷形を採用した訂正を本文に反映する。検疫ログの `checks` に校正レベル3の頁検査、空頁、改頁語と訂正の照合を記録する。既存の `gate3-1` アーカイブは記録された抽出器バージョンで再現できる。アーカイブに入っていない旧形式の仏語入力を再現する場合は、pins に `"extractor_version": "gate3-1"` を指定する。
+
 露語で校正レベル 3 や孤立軟音符がある版を承認する場合は、`approved_caveats` に `root`（`pageid` と `revid`）、抽出本文の `sha256`、参照順の `items` を指定する。`items` の各項目は該当頁の `pageid`、`revid`、理由（`proofread_level_3` または `isolated_soft_sign`）を持つ。後者は `count` も必要。
 
 ## オフライン試験

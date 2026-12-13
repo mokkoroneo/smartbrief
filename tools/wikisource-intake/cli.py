@@ -6,16 +6,17 @@ from pathlib import Path
 
 import extract_de
 import extract_fr
+import extract_fr_extended
 import extract_ru
-from archive import replay_inputs
-from extract import pinned, validate_body
+from archive import EXTRACTOR_VERSION, FRENCH_EXTRACTOR_VERSION, replay_inputs
+from extract import french_title, pinned, validate_body
 from mediawiki import load_json, require, sha256
 
 
 EXTRACTORS = {"fr": extract_fr.extract, "de": extract_de.extract, "ru": extract_ru.extract}
 
 
-def extract(manifest, root_responses, index_responses, page_responses, rendered=None):
+def extract(manifest, root_responses, index_responses, page_responses, rendered=None, *, checks=None):
     language = manifest["language"]
     module = EXTRACTORS[language]
     root_pin, index_pin, page_pins = manifest["root"], manifest["index"], manifest["pages"]
@@ -26,12 +27,27 @@ def extract(manifest, root_responses, index_responses, page_responses, rendered=
     require(all("error" not in data for data in [*root_responses, *index_responses, *page_responses]),
             "mediawiki_error")
     root, _ = pinned(root_pin, root_responses)
-    pinned(index_pin, index_responses)
+    version = manifest.get("extractor_version", FRENCH_EXTRACTOR_VERSION if language == "fr" else EXTRACTOR_VERSION)
+    extended = language == "fr" and version == FRENCH_EXTRACTOR_VERSION
+    require(version == EXTRACTOR_VERSION or extended, "unsupported_extractor_version")
+    if extended:
+        pinned(index_pin, index_responses, normalize_title=french_title)
+    else:
+        pinned(index_pin, index_responses)
     pages = [pinned(pin, page_responses) for pin in page_pins]
+    for pin, (_, quality) in zip(page_pins, pages):
+        if "proofread_level" in pin:
+            require(type(quality) is int and pin["proofread_level"] == quality, "proofread_level_mismatch")
     if rendered is not None:
         require(all(rendered[key] == root_pin[key] for key in ("title", "pageid", "revid")),
                 "render_revision_mismatch")
-    body = module(root, index_pin["title"], pages, manifest, rendered)
+    extended_evidence = {}
+    if extended:
+        checks = [] if checks is None else checks
+        body = extract_fr_extended.extract(root, index_pin["title"], pages, manifest, rendered, checks)
+        extended_evidence = {"extractor_version": FRENCH_EXTRACTOR_VERSION, "checks": checks}
+    else:
+        body = module(root, index_pin["title"], pages, manifest, rendered)
     caveats = []
     if language == "ru":
         body, caveats = body
@@ -47,7 +63,7 @@ def extract(manifest, root_responses, index_responses, page_responses, rendered=
         require(digest == manifest["sha256"], "body_hash_mismatch")
     return raw, {"status": "extracted", "language": language, "root": root_pin, "index": index_pin,
                  "pages": page_pins, "unicode_scalars": len(body), "sha256": digest,
-                 "approved_caveats": caveats}
+                 "approved_caveats": caveats} | extended_evidence
 
 
 def main(argv=None):
@@ -71,6 +87,7 @@ def main(argv=None):
     except OSError as error:
         parser.exit(2, f"{error}\n")
     evidence = {"status": "quarantined"}
+    checks = []
     try:
         if args.archive_root:
             manifest, inputs = replay_inputs(args.archive_root, args.manifest)
@@ -80,13 +97,15 @@ def main(argv=None):
             inputs.append(load_json(args.render_response)["parse"] if args.render_response else None)
         evidence["language"] = manifest["language"]
         evidence["root"] = manifest["root"]
-        raw, evidence = extract(manifest, *inputs)
+        raw, evidence = extract(manifest, *inputs, checks=checks)
         if args.archive_root:
             evidence["archive_manifest"] = args.manifest
         (args.output / "source.txt").write_bytes(raw)
     except (ValueError, KeyError, TypeError, OSError) as error:
         evidence["status"] = "quarantined"
         evidence["reason"] = str(error)
+        if checks:
+            evidence["checks"] = checks
     (args.output / "manifest.json").write_bytes(
         (json.dumps(evidence, ensure_ascii=True, indent=2) + "\n").encode("utf-8"))
     if evidence["status"] == "quarantined":
