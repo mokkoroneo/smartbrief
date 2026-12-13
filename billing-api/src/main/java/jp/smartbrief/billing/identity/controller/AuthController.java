@@ -50,7 +50,7 @@ public class AuthController {
     private static final String RESEND_VERIFICATION_UNIFORM_MESSAGE =
             "ご入力のメールアドレスが未認証で登録されている場合、認証メールを再送しました。受信トレイをご確認ください。";
     private static final String DEFAULT_EMAIL_WEBHOOK_URL = "http://n8n:5678/webhook/send-email";
-    private static final String DEFAULT_VERIFY_WEBHOOK_URL = "http://n8n:5678/webhook/webhook/verify-email";
+    private static final String DEFAULT_VERIFY_WEBHOOK_URL = "http://n8n:5678/webhook/verify-email";
     private static final Duration WEBHOOK_TIMEOUT = Duration.ofSeconds(4);
 
     private final UserRepository userRepository;
