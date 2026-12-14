@@ -5,6 +5,7 @@ import { theme } from '../theme';
 import { apiClient } from '../utils/apiClient';
 import { useToast } from '../contexts/ToastContext';
 import { useAuthStore } from '../store/authStore';
+import { filterAiSearchBooks, getBookSearchDescription } from './bookSearchDescription';
 
 // --- 型定義 ---
 interface Book {
@@ -13,10 +14,11 @@ interface Book {
   authorName: string;
   image_url?: string;
   highQuality?: boolean;
-  catchphrase?: string;
-  summaryText?: string; 
-  // ★★★ これを追加（Go -> Javaから渡ってくるAIデータ）★★★
-  aiReason?: string;
+  catchphrase?: string | null;
+  summary300?: string | null;
+  summaryText?: string | null;
+  aiReason?: string | null;
+  isOverseas?: boolean;
   matchScore?: number;
   matchType?: 'EXACT_TITLE' | 'SEMANTIC' | null;
 }
@@ -143,10 +145,7 @@ const RichBookCardItem: React.FC<BookCardItemProps> = ({ book, onClick }) => {
   const [isHovered, setIsHovered] = useState(false);
   const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
 
-  // ★ AIの理由があればそれを採用。なければ既存のキャッチコピー等にフォールバック。
-  const description = book.aiReason 
-    || [book.catchphrase, book.summaryText].filter(Boolean).join(" / ") 
-    || "名作文学の世界へ。";
+  const description = getBookSearchDescription(book);
     
   const isExactTitle = book.matchType === 'EXACT_TITLE';
   // ★ マッチ度をパーセンテージ表示（スコアが0.85なら 85%）
@@ -228,7 +227,7 @@ const BookSearch: React.FC<BookSearchProps> = ({ onBookSelect }) => {
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [books, setBooks] = useState<Book[]>([]);
-  const [pendingRequest, setPendingRequest] = useState<'search' | 'append' | null>(null);
+  const [pendingRequest, setPendingRequest] = useState<'ai' | 'search' | 'append' | null>(null);
   const [error, setError] = useState<string | null>(null);
   
   const [offset, setOffset] = useState(0);
@@ -238,10 +237,12 @@ const BookSearch: React.FC<BookSearchProps> = ({ onBookSelect }) => {
   const [rankingBooks, setRankingBooks] = useState<Book[] | null>(null);
 
   const [searchMode, setSearchMode] = useState<'keyword' | 'ai'>('keyword');
-  const [resultMode, setResultMode] = useState(searchMode);
+  const isAiResult = currentSearchType === 'ai';
+  const isSearching = pendingRequest === 'search' || pendingRequest === 'ai';
 
   const LIMIT = 50; 
   const previousUrlQuery = useRef<string | null>(null);
+  const aiFilterNavigation = useRef<string | null>(null);
   
   const rankingScrollRef = useRef<HTMLDivElement | null>(null);
   const authorScrollRef = useRef<HTMLDivElement | null>(null);
@@ -267,7 +268,7 @@ const BookSearch: React.FC<BookSearchProps> = ({ onBookSelect }) => {
     if (type === 'ai' && isAppend) return;
 
     const requestId = ++latestRequestId.current;
-    setPendingRequest(isAppend ? 'append' : 'search');
+    setPendingRequest(isAppend ? 'append' : type === 'ai' ? 'ai' : 'search');
     setError(null);
 
     try {
@@ -298,7 +299,6 @@ const BookSearch: React.FC<BookSearchProps> = ({ onBookSelect }) => {
         });
       } else {
         setBooks(data);
-        setResultMode(type === 'translation' ? 'keyword' : searchMode);
       }
 
       setHasMore(data.length === LIMIT);
@@ -317,7 +317,7 @@ const BookSearch: React.FC<BookSearchProps> = ({ onBookSelect }) => {
     if (!searchWord || !searchWord.trim()) return;
     setQuery(searchWord);
     setSuggestions([]); setShowSuggestions(false);
-    if (activeTab === 'translation') {
+    if (searchMode === 'keyword' && activeTab === 'translation') {
       const nextParams = new URLSearchParams(searchParams);
       nextParams.delete('type');
       nextParams.delete('genre');
@@ -349,6 +349,9 @@ const BookSearch: React.FC<BookSearchProps> = ({ onBookSelect }) => {
     } else {
       nextParams.delete('type');
     }
+    if (pendingRequest === 'ai' || (isAiResult && pendingRequest === null)) {
+      aiFilterNavigation.current = nextParams.toString();
+    }
     setSearchParams(nextParams, { replace: true });
   };
 
@@ -367,6 +370,11 @@ const BookSearch: React.FC<BookSearchProps> = ({ onBookSelect }) => {
   };
 
   useEffect(() => {
+    // AI検索結果は、タブだけを切り替えたときも取得済みの候補を使う。
+    const filterParams = aiFilterNavigation.current;
+    aiFilterNavigation.current = null;
+    if (searchParams.toString() === filterParams) return;
+
     const genreQuery = searchParams.get('genre');
     if (activeTab === 'translation' && searchParams.has('genre')) {
       const nextParams = new URLSearchParams(searchParams);
@@ -399,7 +407,9 @@ const BookSearch: React.FC<BookSearchProps> = ({ onBookSelect }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
 
-  const resultsMatchTab = (currentSearchType === 'translation') === (activeTab === 'translation');
+  const resultsMatchTab = isAiResult || (currentSearchType === 'translation') === (activeTab === 'translation');
+  const visibleBooks = isAiResult ? filterAiSearchBooks(books, activeTab) : books;
+  const isAiTranslationTab = isAiResult && activeTab === 'translation';
 
   const handleSearchSubmit = (e: React.FormEvent) => { e.preventDefault(); executeSearch(query); };
 
@@ -513,17 +523,17 @@ const BookSearch: React.FC<BookSearchProps> = ({ onBookSelect }) => {
       <div style={styles.tabWrapper}>
           <button style={activeTab === 'all' ? styles.activeTabBtn : styles.tabBtn} onClick={() => handleTabChange('all')}>すべて</button>
           <button style={activeTab === 'translation' ? styles.activeTabBtn : styles.tabBtn} onClick={() => handleTabChange('translation')}>🌍 海外翻訳作品</button>
-          <span role="status" style={styles.updateStatus}>{pendingRequest === 'search' ? '更新中…' : ''}</span>
+          <span role="status" style={styles.updateStatus}>{isSearching ? '更新中…' : ''}</span>
       </div>
 
       {error && <p style={styles.error}>{error}</p>}
 
       <div aria-busy={pendingRequest !== null} style={{marginBottom: '40px'}}>
-        {resultsMatchTab && books.length > 0 ? (
+        {resultsMatchTab && visibleBooks.length > 0 ? (
           <>
-            <div style={resultMode === 'ai' ? styles.richGrid : styles.grid}>
-              {books.map((book, i) => (
-                resultMode === 'ai'
+            <div style={isAiResult ? styles.richGrid : styles.grid}>
+              {visibleBooks.map((book, i) => (
+                isAiResult
                   ? <RichBookCardItem key={`${book.id}-${i}`} book={book} onClick={() => onBookSelect(book.id)} index={i} />
                   : <BookCardItem key={`${book.id}-${i}`} book={book} index={i} onClick={() => onBookSelect(book.id)} />
               ))}
@@ -535,10 +545,13 @@ const BookSearch: React.FC<BookSearchProps> = ({ onBookSelect }) => {
             )}
           </>
         ) : ( 
-          resultsMatchTab && pendingRequest !== 'search' && currentSearchType && !error && (
+          resultsMatchTab && !isSearching && currentSearchType && !error && (
             <div style={styles.emptyState}>
               <div style={{fontSize: '48px', marginBottom: '10px'}}>🤔</div>
-              <p style={styles.noResult}>本が見つかりませんでした</p>
+              <p style={styles.noResult}>{isAiTranslationTab ? '海外翻訳作品では該当する作品が見つかりませんでした' : '本が見つかりませんでした'}</p>
+              {isAiTranslationTab && (
+                <button type="button" style={styles.tabBtn} onClick={() => handleTabChange('all')}>すべての作品を表示</button>
+              )}
             </div>
           )
         )}
@@ -569,7 +582,7 @@ const styles: Record<string, React.CSSProperties> = {
   // 通常グリッド
   grid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: '20px' },
   // ★ AI検索用のリッチグリッド（1行に1〜2列）
-  richGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '20px' },
+  richGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '20px', alignItems: 'start' },
 
   horizontalScroll: { display: 'flex', overflowX: 'auto', padding: '10px 5px 20px 5px', scrollSnapType: 'x mandatory', scrollBehavior: 'smooth', scrollbarWidth: 'none' },
   
@@ -582,7 +595,7 @@ const styles: Record<string, React.CSSProperties> = {
   // ★ AI検索用のリッチカードスタイル
   richCard: { display: 'flex', backgroundColor: '#fff', borderRadius: '8px', boxShadow: '0 4px 15px rgba(0,0,0,0.05)', cursor: 'pointer', transition: 'transform 0.3s ease', overflow: 'hidden', border: `1px solid ${theme.colors.border}` },
   richCardHover: { transform: 'translateY(-3px)', boxShadow: '0 10px 25px rgba(0,0,0,0.1)' },
-  richCover: { width: '100px', flexShrink: 0, position: 'relative' },
+  richCover: { width: '100px', height: '150px', flexShrink: 0, position: 'relative' },
   richInfo: { 
   flex: 1, 
   minWidth: 0, // ★重要: これがないとFlexbox内でテキストが折り返さない
@@ -594,13 +607,17 @@ const styles: Record<string, React.CSSProperties> = {
   aiMatchBadge: { fontSize: '10px', backgroundColor: '#5568d8', backgroundImage: 'linear-gradient(135deg, #5568d8 0%, #764ba2 100%)', color: '#fff', fontWeight: 'bold', padding: '2px 8px', borderRadius: '12px', border: '1px solid #764ba2', alignSelf: 'flex-start', marginBottom: '8px' },
   richTitle: { margin: '0 0 5px 0', fontSize: '15px', fontWeight: 'bold', color: theme.colors.primary, fontFamily: theme.fonts.heading },
   richAuthor: { margin: '0 0 8px 0', fontSize: '12px', color: theme.colors.textSub },
-  // ✅ 修正後：行数制限を解除し、自然な全文表示にする
   richDesc: { 
     margin: 0,
     fontSize: '11px',
     lineHeight: '1.6',
     color: '#555',
-    whiteSpace: 'pre-wrap', // ★改行コードがある場合もそのまま表示する
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+    display: '-webkit-box',
+    WebkitBoxOrient: 'vertical',
+    WebkitLineClamp: 3,
+    overflow: 'hidden',
   },
 
   bookCover: { height: '100%', width: '100%', position: 'relative', overflow: 'hidden' },
