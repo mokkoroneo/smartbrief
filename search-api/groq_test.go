@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -65,9 +66,6 @@ func TestGroqRequest(t *testing.T) {
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
-				if req.Model != "llama-3.1-8b-instant" || req.MaxTokens != 120 {
-					t.Errorf("model = %q, max_tokens = %d", req.Model, req.MaxTokens)
-				}
 				if len(req.Messages) != 2 || req.Messages[0].Role != "system" || req.Messages[1].Role != "user" {
 					t.Error("expected system and user messages in order")
 					w.WriteHeader(http.StatusBadRequest)
@@ -108,6 +106,57 @@ func TestGroqRequest(t *testing.T) {
 	}
 }
 
+func TestGroqModelSelection(t *testing.T) {
+	for _, tt := range []struct {
+		name, envModel, wantModel string
+		wantReasoning             bool
+	}{
+		{"unset", "", "openai/gpt-oss-20b", true},
+		{"whitespace", "   \t ", "openai/gpt-oss-20b", true},
+		{"custom model", " custom/test-model ", "custom/test-model", false},
+		{"GPT-OSS 120B", "openai/gpt-oss-120b", "openai/gpt-oss-120b", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("GROQ_MODEL", tt.envModel)
+			if tt.envModel == "" {
+				if err := os.Unsetenv("GROQ_MODEL"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Errorf("decode request: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				wantFields := map[string]string{
+					"model":                 fmt.Sprintf("%q", tt.wantModel),
+					"max_completion_tokens": "512",
+					"max_tokens":            "",
+					"reasoning_effort":      "",
+					"include_reasoning":     "",
+					"reasoning_format":      "",
+				}
+				if tt.wantReasoning {
+					wantFields["reasoning_effort"] = `"low"`
+					wantFields["include_reasoning"] = "false"
+				}
+				for key, want := range wantFields {
+					if got := string(req[key]); got != want {
+						t.Errorf("request field %q = %q, want %q", key, got, want)
+					}
+				}
+				io.WriteString(w, `{"choices":[{"message":{"content":"推薦理由です。"}}]}`)
+			}))
+			defer server.Close()
+			if got := generateGroqReason(context.Background(), server.Client(), server.URL, "test-key", "本", "", "", ""); got != "推薦理由です。" {
+				t.Errorf("recommendation = %q", got)
+			}
+		})
+	}
+}
+
 func TestGroqSkipsRequest(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -140,6 +189,7 @@ func TestGroqResponse(t *testing.T) {
 		status           int
 	}{
 		{name: "normalize output", body: `{"choices":[{"message":{"content":" \r\nこの本は\t\u0000面白い。　 "}},{"message":{"content":"別の理由"}}]}`, want: "この本は 面白い。"},
+		{name: "ignore message reasoning", body: `{"choices":[{"message":{"reasoning":"推論の内容","content":" この本は\n面白い。 "}}]}`, want: "この本は 面白い。"},
 		{name: "truncate output", body: fmt.Sprintf(`{"choices":[{"message":{"content":"%s続き"}}]}`, atLimit), want: atLimit},
 		{name: "malformed JSON", body: `{"choices":[`},
 		{name: "trailing JSON", body: valid + ` {}`},
