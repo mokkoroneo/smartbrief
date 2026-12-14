@@ -10,7 +10,7 @@ SmartBrief（AI要約・翻訳SaaSプラットフォーム）のフロントエ�
 - React 19 / TypeScript 5.9
 - React Router v7
 - Zustand 5（状態管理）
-- Vite（rolldown-vite）
+- Vite
 - Nginx（配信層でセキュリティヘッダー／CSP を付与）
 
 
