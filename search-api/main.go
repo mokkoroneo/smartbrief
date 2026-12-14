@@ -20,7 +20,9 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 	pb "github.com/qdrant/go-client/qdrant"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 // --- 設定定数 ---
@@ -29,6 +31,8 @@ const (
 	VectorSize     = 1024
 	MaxEmbedLength = 400
 	MinTextLength  = 100
+
+	defaultIndexJobTimeout = 2 * time.Hour
 )
 
 var db *sql.DB
@@ -298,37 +302,82 @@ func main() {
 		log.Fatal(err)
 	}
 
-	// コレクション初期化
-	http.HandleFunc("/setup", func(w http.ResponseWriter, r *http.Request) {
-		_, conn, err := newQdrantClient()
-		if err != nil {
-			http.Error(w, err.Error(), 500)
+	server := &http.Server{
+		Addr:              ":8081",
+		Handler:           newSearchMux(setupCollection, runIndexJob),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	log.Fatal(server.ListenAndServe())
+}
+
+func setupCollection(ctx context.Context) error {
+	_, conn, err := newQdrantClient()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	client := pb.NewCollectionsClient(conn)
+	_, err = client.Create(ctx, &pb.CreateCollection{
+		CollectionName: CollectionName,
+		VectorsConfig: &pb.VectorsConfig{
+			Config: &pb.VectorsConfig_Params{
+				Params: &pb.VectorParams{Size: VectorSize, Distance: pb.Distance_Cosine},
+			},
+		},
+	})
+	return err
+}
+
+func runIndexJob(ctx context.Context) error {
+	_, conn, err := newQdrantClient()
+	if err != nil {
+		return fmt.Errorf("index connection failed: %w", err)
+	}
+	defer conn.Close()
+	return indexWorks(ctx, pb.NewPointsClient(conn))
+}
+
+func newSearchMux(setup, index func(context.Context) error) *http.ServeMux {
+	mux := http.NewServeMux()
+	var gate sync.Mutex
+	tryAdminPost := func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return false
+		}
+		if !gate.TryLock() {
+			http.Error(w, "setup or indexing already in progress", http.StatusConflict)
+			return false
+		}
+		return true
+	}
+
+	mux.HandleFunc("/setup", func(w http.ResponseWriter, r *http.Request) {
+		if !tryAdminPost(w, r) {
 			return
 		}
-		defer conn.Close()
-		client := pb.NewCollectionsClient(conn)
-		client.Create(context.Background(), &pb.CreateCollection{
-			CollectionName: CollectionName,
-			VectorsConfig: &pb.VectorsConfig{
-				Config: &pb.VectorsConfig_Params{
-					Params: &pb.VectorParams{Size: VectorSize, Distance: pb.Distance_Cosine},
-				},
-			},
-		})
+		defer gate.Unlock()
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		if err := setup(ctx); err != nil && status.Code(err) != codes.AlreadyExists {
+			log.Printf("Setup failed: %v", err)
+			http.Error(w, "setup failed", http.StatusInternalServerError)
+			return
+		}
 		fmt.Fprintln(w, "Setup complete")
 	})
 
-	// インデクシング実行
-	http.HandleFunc("/index", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/index", func(w http.ResponseWriter, r *http.Request) {
+		if !tryAdminPost(w, r) {
+			return
+		}
 		go func() {
+			defer gate.Unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), defaultIndexJobTimeout)
+			defer cancel()
 			log.Println("🚀 Indexing started...")
-			_, conn, err := newQdrantClient()
-			if err != nil {
-				log.Printf("Index connection failed: %v", err)
-				return
-			}
-			defer conn.Close()
-			if err := indexWorks(context.Background(), pb.NewPointsClient(conn)); err != nil {
+			if err := index(ctx); err != nil {
 				log.Printf("Indexing failed: %v", err)
 				return
 			}
@@ -338,7 +387,7 @@ func main() {
 	})
 
 	// 検索エンドポイント
-	http.HandleFunc("/search", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/search", func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query().Get("q")
 		if query == "" {
 			http.Error(w, "query required", 400)
@@ -403,5 +452,5 @@ func main() {
 		json.NewEncoder(w).Encode(results)
 	})
 
-	http.ListenAndServe(":8081", nil)
+	return mux
 }
