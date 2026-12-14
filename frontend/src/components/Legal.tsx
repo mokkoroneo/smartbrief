@@ -20,12 +20,12 @@ const Legal: React.FC = () => {
             <tbody>
               <Row title="販売事業者名" content="SmartBrief 運営事務局" />
               <Row title="代表責任者" content="伊深 康一" />
-              <Row title="所在地" content="〒143-0024 東京都大田区中央5-12-1 IRIS西馬込 101" />
+              <Row title="所在地" content="請求があったら遅滞なく開示いたします" />
               <Row 
                 title="電話番号" 
                 content={
                   <>
-                    080-4360-6004<br/>
+                    請求があったら遅滞なく開示いたします<br/>
                     <span style={styles.note}>※サービスに関するお問い合わせは、記録保持の観点からメールにてお願いいたします。</span>
                   </>
                 } 
