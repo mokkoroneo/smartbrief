@@ -8,12 +8,14 @@ import extract_de
 import extract_fr
 import extract_fr_extended
 import extract_ru
-from archive import EXTRACTOR_VERSION, FRENCH_EXTRACTOR_VERSION, replay_inputs
+from archive import (EXTRACTOR_VERSION, FRENCH_EXTRACTOR_VERSION, TEMPLATE_EXTRACTOR_VERSION,
+                     replay_inputs, supported_extractor)
 from extract import french_title, pinned, validate_body
 from mediawiki import load_json, require, sha256
 
 
 EXTRACTORS = {"fr": extract_fr.extract, "de": extract_de.extract, "ru": extract_ru.extract}
+FIXED_RENDER_EXTRACTORS = {"de": extract_de.extract_fixed, "ru": extract_ru.extract_fixed}
 
 
 def extract(manifest, root_responses, index_responses, page_responses, rendered=None, *, checks=None):
@@ -27,9 +29,12 @@ def extract(manifest, root_responses, index_responses, page_responses, rendered=
     require(all("error" not in data for data in [*root_responses, *index_responses, *page_responses]),
             "mediawiki_error")
     root, _ = pinned(root_pin, root_responses)
-    version = manifest.get("extractor_version", FRENCH_EXTRACTOR_VERSION if language == "fr" else EXTRACTOR_VERSION)
-    extended = language == "fr" and version == FRENCH_EXTRACTOR_VERSION
-    require(version == EXTRACTOR_VERSION or extended, "unsupported_extractor_version")
+    default = FRENCH_EXTRACTOR_VERSION if language == "fr" else EXTRACTOR_VERSION
+    if rendered is not None and language in FIXED_RENDER_EXTRACTORS:
+        default = TEMPLATE_EXTRACTOR_VERSION
+    version = manifest.get("extractor_version", default)
+    require(supported_extractor(version, language), "unsupported_extractor_version")
+    extended = version == FRENCH_EXTRACTOR_VERSION
     if extended:
         pinned(index_pin, index_responses, normalize_title=french_title)
     else:
@@ -46,6 +51,11 @@ def extract(manifest, root_responses, index_responses, page_responses, rendered=
         checks = [] if checks is None else checks
         body = extract_fr_extended.extract(root, index_pin["title"], pages, manifest, rendered, checks)
         extended_evidence = {"extractor_version": FRENCH_EXTRACTOR_VERSION, "checks": checks}
+    elif version == TEMPLATE_EXTRACTOR_VERSION:
+        require(rendered is not None, "missing_render")
+        require(rendered["wikitext"] == root, "render_revision_mismatch")
+        body = FIXED_RENDER_EXTRACTORS[language](root, index_pin["title"], pages, manifest, rendered)
+        extended_evidence = {"extractor_version": version}
     else:
         body = module(root, index_pin["title"], pages, manifest, rendered)
     caveats = []

@@ -14,7 +14,14 @@ from mediawiki import decode_json, require, sha256
 MANIFEST_VERSION = 1
 EXTRACTOR_VERSION = "gate3-1"
 FRENCH_EXTRACTOR_VERSION = "gate3-2a2"
+TEMPLATE_EXTRACTOR_VERSION = "gate3-3-templates"
 ROLES = frozenset({"root", "index", "pages", "render", "evidence"})
+
+
+def supported_extractor(version, language):
+    return (version == EXTRACTOR_VERSION or
+            (version == FRENCH_EXTRACTOR_VERSION and language == "fr") or
+            (version == TEMPLATE_EXTRACTOR_VERSION and language in {"de", "ru"}))
 
 
 def object_ref(data):
@@ -108,9 +115,7 @@ def replay_inputs(root, relative, *, raw_manifest=None):
     manifest = decode_json(data)
     require(data.endswith(b"\n") and b"\r" not in data and
             manifest["manifest_version"] == MANIFEST_VERSION and
-            (manifest["extractor_version"] == EXTRACTOR_VERSION or
-             (manifest["extractor_version"] == FRENCH_EXTRACTOR_VERSION and
-              manifest["source_language"] == "fr")),
+            supported_extractor(manifest["extractor_version"], manifest["source_language"]),
             "archive_manifest_version_or_encoding")
     language = manifest["source_language"]
     source = manifest["source"]
