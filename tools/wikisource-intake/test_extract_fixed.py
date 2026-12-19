@@ -63,6 +63,31 @@ def fixture(language, scans, html, *, before=None, after="", quality=4, title=No
 
 
 class GermanFixedTest(unittest.TestCase):
+    def test_grimm_numbered_heading_and_edition_links(self):
+        before = DE_HEADER.replace("|TITEL", "|QUELLE={{GBS|2kAJAAAAQAAJ}}\n|AUFLAGE=7. <br />Auflage\n"
+                                   "|SONSTIGES=seit 1819: KHM 27\n|ERSCHEINUNGSJAHR=1857\n|TITEL")
+        before += "{{KHM|Die Fabel}}\n"
+        after = ("\n{{Andere Version|Die Fabel (1819)|Ausgabe 1819}}\n{{Andere Version|---}}\n"
+                 "{{Andere Version|Kinder- und Haus-Märchen Band 3 (1856)/Anmerkungen#27|Kommentar 1856}}"
+                 "\n[[Kategorie:Märchen]]\n[[fr:La Fable]]")
+        scan = "{{LineCenterSize|100|20|'''27.<br />Die Fabel.'''}}\n\nEs war."
+        html = "@1@<div><b>27.<br/>Die Fabel.</b></div><p>Es war.</p>"
+
+        def tale(prefix=before, suffix=after):
+            return fixture("de", [scan], html, title="Die Fabel (1857)", before=prefix, after=suffix)
+
+        self.assertEqual(tale(), "27.\nDie Fabel.\n\nEs war.\n")
+        for bad in ("{{GBS|1|2}}", "{{Unbekannt}}", "{{GBS|{{GBS|2kAJAAAAQAAJ}}}}"):
+            with self.subTest(bad=bad), self.assertRaises(Rejected):
+                tale(prefix=before.replace("{{GBS|2kAJAAAAQAAJ}}", bad))
+        with self.assertRaisesRegex(Rejected, "invalid_tale_identity"):
+            tale(prefix=before.replace("KHM|Die Fabel", "KHM|Andere"))
+        for bad in ("Ausgabe 1820", "Kommentar 1820", "{{Vorlage}}"):
+            with self.subTest(bad=bad), self.assertRaises(Rejected):
+                tale(suffix=after.replace("Ausgabe 1819", bad))
+        with self.assertRaisesRegex(Rejected, "invalid_edition_link"):
+            tale(suffix=after.replace("#27", "#28"))
+
     def test_heading_rule_signature_and_labelled_page(self):
         text = ("<section begin=other />Fremd<section end=other />"
                 "<section begin=a />{{Center|'''Die Fabel.'''}}\n\nWort.\n{{Linie}}\n{{Right|mz.}}"
@@ -116,6 +141,69 @@ class GermanFixedTest(unittest.TestCase):
 
 
 class RussianFixedTest(unittest.TestCase):
+    def test_article_only_accepts_quote_corrections_bound_to_both_readings(self):
+        before = '{{Остатье\n|КАЧЕСТВО=3\n}}\n<div class="text">\n'
+        after = ('\n</div>\n{{^|1em}}\n{{PD-old}}\n'
+                 '{{КатегорииСтатей|Николая Васильевича Гоголя\u200e|ТИП=журнал|ВИД=проза}}')
+        text = ('<div align="center" style="margin-top: 10ex; margin-bottom: 1ex; font-weight: bold; '
+                'font-size: 200%;">{{razr|КОЛЯСКА}}.</div>\n\n<div align="center" style="margin-top: 1ex; '
+                'margin-bottom: 2ex; font-weight: bold;">{{razr|ПОВЕСТЬ}}.</div>\n\n'
+                '{{опечатка|»Что|«Что|О1}} сто{{акут}}итъ?\n\n{{br|{{sc|Н. Гоголь.}}}}')
+        html = ('@1@<div>КОЛЯСКА.</div><div>ПОВЕСТЬ.</div><p><span class="error2" '
+                'title="Исправлена очевидная опечатка (было: »Что)">«Что</span> сто&#x301;итъ?</p>'
+                '<div>Н. Гоголь.</div>')
+
+        def article(scan=text, rendered=html, prefix=before, suffix=after):
+            return fixture("ru", [scan], rendered, before=prefix, after=suffix, title="Сборник/ДО/Коляска")
+
+        self.assertEqual(article(), "КОЛЯСКА.\n\nПОВЕСТЬ.\n\n»Что сто\u0301итъ?\n\nН. Гоголь.\n")
+        for changed in ("«Кто", "»Что", "«Что|ещё"):
+            with self.subTest(changed=changed), self.assertRaises(Rejected):
+                article(scan=text.replace("«Что", changed))
+        for changed in (html.replace("»Что", "»Кто"), html.replace("«Что", "«Кто"),
+                        html.replace("error2", "error1")):
+            with self.subTest(changed=changed), self.assertRaises(Rejected):
+                article(rendered=changed)
+        for changed in (text.replace("О1", "О2"), text.replace("акут", "акут|1"),
+                        text.replace("КОЛЯСКА", "НОСЪ"), text.replace("Н. Гоголь.", "{{чужое}}")):
+            with self.subTest(changed=changed), self.assertRaises(Rejected):
+                article(scan=changed)
+        with self.assertRaisesRegex(Rejected, "invalid_article_header"):
+            article(prefix=before.replace("=3", "=2"))
+        with self.assertRaisesRegex(Rejected, "unexpected_root_content"):
+            article(suffix=after.replace("PD-old", "PD-old|1"))
+
+    def test_separately_numbered_poem_has_one_complete_section_and_one_rule(self):
+        before = RU_HEADER.replace("{{И!}}ван", "{{Ф!}}ёдор").replace("Сказка{{ЕДО|.|}}", "XI. Silentium!")
+        after = "{{КатегорииСтатей|Автора|ВИД=поэзия|СОРТИРОВКА=Silentium!}}"
+        scan = ('__NOEDITSECTION__\n==== <center><big>{{ВАР2|XI.|XI}}</big><br />'
+                '{{razr|SILENTIUM!}}</center> ====\n{{^|1em}}\n{{bc/s}}\n'
+                '<section begin=p161 /><poem>{{ВАР2|{{indent-em|1.2}}Стихъ\nДва'
+                '|{{indent-em|1.2}}Стих\nДва}}</poem><section end=p161 />\n{{bc/e}}\n{{^|0.6em}}\n'
+                '<div style="text-align: center;">[[Файл:Разделитель 01.svg|50px]]</div>')
+        html = ('@1@<div><h4><center><big>XI.</big><br/>SILENTIUM!</center></h4></div>'
+                '<div class="poem"><p><span style="margin-left:1.2em">&#8206;</span>Стихъ<br/>Два</p></div>'
+                '<a class="mw-file-description" href="/wiki/Файл:Разделитель_01.svg">'
+                '<img class="mw-file-element" width="50" height="6" '
+                'src="//thumb.wikimedia.org/Разделитель_01.svg/60px-Разделитель_01.svg.png"/></a>')
+
+        def poem(text=scan, rendered=html, suffix=after):
+            return fixture("ru", [text], rendered, before=before, after=suffix, title="Том/ДО/Том III/XI. Silentium!")
+
+        self.assertEqual(poem(), "XI.\nSILENTIUM!\n\nСтихъ\nДва\n")
+        for changed in (scan.replace("end=p161", "end=p162"), scan.replace("Разделитель", "Другое"),
+                        scan.replace("|XI}}", "|IX}}"), scan.replace("1.2", "1.5"),
+                        scan.replace("{{indent-em|1.2}}Стих\n", "{{Ссылка}}Стих\n")):
+            with self.subTest(changed=changed), self.assertRaises(Rejected):
+                poem(text=changed)
+        for changed in (html.replace("Разделитель", "Другое"), html.replace("&#8206;", "Примечание"),
+                        html.replace('height="6"', 'height="16"'), html.replace("</a>", "Сосед</a>"),
+                        html.replace("60px-Разделитель", "60px-Портрет")):
+            with self.subTest(changed=changed), self.assertRaises(Rejected):
+                poem(rendered=changed)
+        with self.assertRaisesRegex(Rejected, "invalid_sort_title"):
+            poem(suffix=after.replace("Silentium!", "Aliud!"))
+
     def test_spelling_templates_are_scoped_to_header_fields(self):
         header = RU_HEADER.replace("Сказка{{ЕДО|.|}}", "Смотр{{ЕДО|ъ.|}} Перв{{ЕДО|а|о}}го")
         self.assertEqual(fixture("ru", ["{{ВАР|Онъ|Он}}"], "@1@Онъ", before=header), "Онъ\n")

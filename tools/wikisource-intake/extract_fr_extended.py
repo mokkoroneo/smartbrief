@@ -5,6 +5,7 @@ import re
 import unicodedata
 
 from extract import french_title, scan_range, section, templates, without_metadata
+from extract_fixed import expand, is_ornament
 from extract_fr import Element, RenderedPage
 from mediawiki import Rejected, require, validate_chars
 
@@ -27,10 +28,11 @@ def render_line(text):
 def validate_root(root):
     def metadata(fields):
         require(len(fields) == 2 and fields[0].strip().casefold() == "textquality" and
-                re.fullmatch(r"\d{1,3}%?", fields[1].strip()), "unknown_root_template:" + fields[0])
+                (re.fullmatch(r"\d{1,3}%?", fields[1].strip()) or fields[1] == "Textes validés"),
+                "unknown_root_template:" + fields[0])
         return ""
 
-    text = templates(without_metadata(root), metadata)
+    text = expand(without_metadata(root), metadata)
     text = re.sub(r"<pages\b.*?/>", "", text, count=1, flags=re.I | re.S)
     text = re.sub(r"\[\[Catégorie:[^\[\]\n]+\]\]", "", text)
     require(not text.strip(), "unexpected_root_content")
@@ -84,6 +86,51 @@ def join_split_words(fragments, titles, checks):
     require(not any(re.search(r"\{\{\s*tiret2?\b", text, re.I) for text in fragments),
             "invalid_split_template")
     return joined_after
+
+
+def edition_layout(fragments, scope):
+    """Verify the drop capital, royal name and rules in the two printed collections."""
+    def elements(predicate):
+        return list(scope.find(predicate))
+
+    for text in fragments:
+        require(not re.search(r"\{\{[^{}]*\{\{(?:Lettrine|roi|séparateur|sep4)\b", text, re.I),
+                "unexpected_template_nesting")
+    initial = re.compile(r"(?m)^\{\{Lettrine\|([A-Z])\}\}(?=\{\{sc\|[a-z]+\}\})")
+    initials = initial.findall(fragments[0])
+    if initials:
+        letters = elements(lambda e: e.has_class("lettrine-lettre"))
+        require(len(initials) == 1 and [e.text() for e in letters] == initials, "invalid_drop_capital")
+        fragments[0] = initial.sub(r"\1", fragments[0])
+
+    ruler = "{{roi|Louis|XIII}}"
+    occurrences = sum(t.count(ruler) for t in fragments)
+    if occurrences:
+        numerals = elements(lambda e: e.tag == "span" and e.attrs.get("title") == "13")
+        require([e.text() for e in numerals] == ["XIII"] * occurrences, "invalid_royal_number")
+        for i, text in enumerate(fragments):
+            fragments[i] = text.replace(ruler, "Louis XIII")
+
+    rule = re.compile(r"(?m)^\{\{séparateur\|m=2em\}\}$")
+    if rule.search(fragments[0]):
+        lines = elements(lambda e: e.tag == "hr" and "margin:2em auto" in e.attrs.get("style", ""))
+        require(len(lines) == len(rule.findall(fragments[0])) == 1, "invalid_separator")
+        fragments[0] = rule.sub("\n\n—\n\n", fragments[0])
+
+    # Only an empty, terminal Sep4 ornament is dispensable. Never skip a
+    # general figure, caption, illustration or image embedded in the text.
+    end = re.search(r"\n\n\{\{sep4\}\}\s*\Z", fragments[-1])
+    if end:
+        last = next((c for c in reversed(scope.children) if isinstance(c, Element) or c.strip()), None)
+        require(isinstance(last, Element) and last.tag == "div" and last.has_class("skin-invert")
+                and not last.text().strip(), "invalid_sep4")
+        parts = list(last.find(lambda e: True))
+        require([e.tag for e in parts] == ["figure", "span", "img", "figcaption"] and
+                parts[2].attrs.get("alt") == "Séparateur" and
+                is_ornament(parts[2], "Sep4.svg", 120, 100, 7),
+                "invalid_sep4")
+        fragments[-1] = fragments[-1][:end.start()]
+        return last
 
 
 def transcription(text, title, corrections, poems):
@@ -144,7 +191,7 @@ def transcription(text, title, corrections, poems):
     return unescape(re.sub(r"</?div>", "\n\n", text))
 
 
-def rendered_body(scope, corrections, poems, checks):
+def rendered_body(scope, corrections, poems, checks, ornament=None):
     def walk(element, verse=False):
         if element.has_class("ws-pagenum"):
             return ""
@@ -182,6 +229,8 @@ def rendered_body(scope, corrections, poems, checks):
     pieces = []
     previous_poem = False
     for child in scope.children:
+        if child is ornament:
+            continue
         if isinstance(child, str):
             pieces.append(child.replace("\n", " "))
         elif child.tag == "div" and "itemscope" in child.attrs and any(child.find(
@@ -230,6 +279,7 @@ def extract(root, index, pages, manifest, rendered, checks):
         if event["kind"] == "blank_page":
             event["render_marker"] = False
 
+    ornament = edition_layout(fragments, scope)
     joined_after = join_split_words(fragments, titles, checks)
     corrections, poems = [], []
     transcribed = []
@@ -237,7 +287,7 @@ def extract(root, index, pages, manifest, rendered, checks):
         transcribed.append(transcription(fragment, title, corrections, poems))
         if i not in joined_after:
             transcribed.append(" ")
-    body = rendered_body(scope, corrections, poems, checks)
+    body = rendered_body(scope, corrections, poems, checks, ornament)
     written = space("".join(transcribed))
     displayed = space(body)
     require(written == displayed, "render_transcription_mismatch")

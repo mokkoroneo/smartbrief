@@ -2,9 +2,10 @@
 
 from html import unescape
 import re
+from urllib.parse import unquote
 
 from extract import scan_range, template_names, templates, without_metadata
-from extract_fixed import compare_render, expand, header, normalized, render_scope
+from extract_fixed import compare_render, expand, header, is_ornament, normalized, render_scope
 from mediawiki import Rejected, require
 
 
@@ -40,7 +41,7 @@ def join_word(text, pending):
     if trailing:
         require((not trailing.start() or text[trailing.start() - 1].isspace()) and
                 re.fullmatch(r"[^\W\d_]+\u00ad?", trailing[1]) and
-                re.fullmatch(r"[^\W\d_]+[.!?]?", trailing[2]), "invalid_split_word")
+                re.fullmatch(r"[^\W\d_]+[,.!?]?", trailing[2]), "invalid_split_word")
     text = text[leading.end() if leading else 0:trailing.start() if trailing else None]
     if leading:
         require(not text or not text[0].isalnum(), "invalid_split_word")
@@ -57,7 +58,7 @@ METADATA = set("""
 def header_spelling(fields):
     name, *args = fields
     key = name.casefold()
-    letters = {"ъ": "ъ", "е": "ѣ", "и": "і", "и!": "І"}
+    letters = {"ъ": "ъ", "е": "ѣ", "и": "і", "и!": "І", "ф!": "Ѳ"}
     if key in letters and not args:
         return letters[key]
     if key == "едо" and args in ([], ["ъ.", ""], [".", ""], ["а", "о"]):
@@ -65,29 +66,64 @@ def header_spelling(fields):
     raise Rejected("invalid_header_spelling:" + name)
 
 
-def fixed_range(root, index, manifest):
-    require(re.search(r"/ДО(?:/|$)| \(ДО\)$", manifest["root"]["title"]), "not_diplomatic_edition")
-    fields, rest = header(without_metadata(root), "Отексте", METADATA, inline=header_spelling)
+def variant_range(root):
+    fields, rest = header(root, "Отексте", METADATA, transform=lambda key, value: expand(value, header_spelling))
     require(fields.get("АВТОР") and fields.get("НАЗВАНИЕ") and
             fields.get("ЛИЦЕНЗИЯ") in {"PD-old", "PD-old-70"}, "invalid_work_header")
     # Only the pages tag can occur inside the layout wrappers. Metadata and
     # category macros must never be accepted as part of a transcription.
     outer = re.fullmatch(
-        r"""(?:(<div class=(?:'text'|"text")>)\s*)?(\{\{bc\|)?(<pages\b[^<>{}]*\/>)(?(2)\}\})"""
+        r"""(?:(<div class=(?:'text'|"text")>)\s*)?(\{\{bc\|)?(<pages\b[^<>{}]*/>)(?(2)\}\})"""
         r"\s*(?(1)</div>)\s*"
         r"(?:\{\{КатегорииСтатей\|[А-Яа-яЁё -]+(?:\|[А-Яа-яЁё -]+)?"
-        r"(?:\|ТИП=журнал)?\|ВИД=(?:поэзия|проза)\}\}\s*)?"
+        r"(?:\|ТИП=журнал)?\|ВИД=(?:поэзия|проза)(?:\|СОРТИРОВКА=([A-Za-z]+!))?\}\}\s*)?"
         r"(?:\[\[Категория:[^{}\[\]|<>\n]+\]\]\s*)*", rest)
     require(outer, "unexpected_root_content")
+    require(not outer[4] or fields["НАЗВАНИЕ"].endswith(outer[4] + "]]"), "invalid_sort_title")
+    return outer[3]
+
+
+def article_range(root):
+    fields, rest = header(root, "Остатье", {"КАЧЕСТВО"})
+    require(fields == {"КАЧЕСТВО": "3"}, "invalid_article_header")
+    outer = re.fullmatch(
+        r'<div class="text">\s*(<pages\b[^<>{}]*/>)\s*</div>\s*'
+        r"\{\{\^\|1em\}\}\s*\{\{PD-old\}\}\s*"
+        r"\{\{КатегорииСтатей\|[А-Яа-яЁё -]+\u200e?\|ТИП=журнал\|ВИД=проза\}\}\s*", rest)
+    require(outer, "unexpected_root_content")
+    return outer[1]
+
+
+def fixed_range(root, index, manifest):
+    require(re.search(r"/ДО(?:/|$)| \(ДО\)$", manifest["root"]["title"]), "not_diplomatic_edition")
+    root = without_metadata(root).strip()
+    article = root.startswith("{{Остатье\n")
+    tag = article_range(root) if article else variant_range(root)
     titles = [p["title"] for p in manifest["pages"]]
-    attrs, first = scan_range(outer[3], "Страница", index, titles)
+    attrs, first = scan_range(tag, "Страница", index, titles)
     require(set(attrs) == {"index", "from", "to"}, "unsupported_range")
-    return first
+    return first, article
 
 
-def typeset(fields, modern):
+def printed_quote(args, corrections):
+    require(len(args) == 3 and args[2] == "О1", "invalid_correction")
+    printed, corrected = args[:2]
+    require(printed != corrected and all(re.fullmatch(r"[«»А-Яа-яЁёѢѣІі ,.!?]+", item)
+                                         for item in (printed, corrected)), "invalid_correction")
+    readings = [re.sub("[«»]", "", item) for item in (printed, corrected)]
+    require(readings[0] == readings[1] and any(c.isalpha() for c in readings[0]), "non_quote_correction")
+    corrections.append((printed, corrected))
+    return printed
+
+
+def typeset(fields, modern, corrections):
     name, *args = fields
     key = name.casefold()
+    if corrections is not None:
+        if key == "опечатка":
+            return printed_quote(args, corrections)
+        if key == "акут" and not args:
+            return "\u0301"
     if key == "fsp" and not args:
         return "\u2007"
     if modern and key == "ё" and not args:
@@ -117,7 +153,38 @@ def verse(text):
     return "\n\n".join([title, *stanzas, signature or ""])
 
 
-def transcription(fragments, *, modern):
+def article_pages(fragments, title):
+    """A single, already diplomatic text with two centered headings and a signature."""
+    start = re.match(
+        r'<div align="center" style="margin-top: 10ex; margin-bottom: 1ex; font-weight: bold; font-size: 200%;">'
+        r'\{\{razr\|([^{}|\n]+)\}\}\.</div>\s+'
+        r'<div align="center" style="margin-top: 1ex; margin-bottom: 2ex; font-weight: bold;">'
+        r'\{\{razr\|ПОВЕСТЬ\}\}\.</div>\s+', fragments[0])
+    require(start and start[1] == title.upper(), "invalid_article_heading")
+    fragments[0] = start[1] + ".\n\nПОВЕСТЬ.\n\n" + fragments[0][start.end():]
+    signature = re.search(r"\n\n\{\{br\|\{\{sc\|([А-ЯЁ]\. [А-Яа-яЁёІіѣ]+[.])\}\}\}\}\Z", fragments[-1])
+    require(signature, "invalid_article_signature")
+    fragments[-1] = fragments[-1][:signature.start()] + "\n\n" + signature[1]
+    return [re.sub(r"^<br />(?=\n\n)", "", fragment) for fragment in fragments]
+
+
+def numbered_poem(text, title):
+    """One labelled poem. The numeral and the verse have separate ВАР2 calls."""
+    match = re.fullmatch(
+        r"__NOEDITSECTION__\s+==== <center><big>\{\{ВАР2\|([IVX]+)\.\|\1\}\}</big><br />"
+        r"\{\{razr\|([A-Z]+!)\}\}</center> ====\s+\{\{\^\|1em\}\}\s+\{\{bc/s\}\}\s+"
+        r"<section begin=(p\d+) /><poem>(\{\{ВАР2\|.*\}\})</poem><section end=\3 />\s+"
+        r'\{\{bc/e\}\}\s+\{\{\^\|0\.6em\}\}\s+<div style="text-align: center;">'
+        r"\[\[Файл:Разделитель 01\.svg\|50px\]\]</div>", text, re.S)
+    require(match and match[1] + ". " + match[2] == title.upper(), "invalid_numbered_poem")
+    heading = match[1] + ".\n" + match[2] + "\n\n"
+    indent = re.compile(r"(?m)^\{\{indent-em\|1\.2\}\}")
+    (old, count), (modern, other) = [indent.subn("", part) for part in variants(match[4])]
+    require(count == other and count > 0, "invalid_poem_indent")
+    return heading + old, heading + modern, count
+
+
+def transcription(fragments, *, modern, corrections=None):
     pending, parts = None, []
     for fragment in fragments:
         text, pending = join_word(fragment, pending)
@@ -128,7 +195,10 @@ def transcription(fragments, *, modern):
     text = "".join(parts)
     if "<poem>" in text:
         text = verse(text)
-    text = expand(text, lambda fields: typeset(fields, modern), {("c", "xl"), ("razr", "sc")})
+    if corrections is not None:
+        text = re.sub(r"(?<!\n)\n(?!\n)", " ", text)
+    text = expand(text, lambda fields: typeset(fields, modern, corrections), {("c", "xl"), ("razr", "sc")})
+    text = text.replace("&nbsp;", "\u00a0")
     text = re.sub(r"('{2,3})([^'\n]+)\1", r"\2", text)
     require(not re.search(r"''|__|[<>{}\[\]|=]|&(?:#\w+|[a-z]+);|\u00ad", text, re.I),
             "unhandled_body_markup")
@@ -136,7 +206,31 @@ def transcription(fragments, *, modern):
     return normalized(text)
 
 
-def check_render(html, body, first, pages, rules):
+def printed_readings(scope, corrections):
+    spans = list(scope.find(lambda e: e.has_class("error2")))
+    require(len(spans) == len(corrections), "correction_count_mismatch")
+    readings = {}
+    for span, (printed, corrected) in zip(spans, corrections):
+        require(span.tag == "span" and span.children == [corrected] and
+                span.attrs.get("title") == f"Исправлена очевидная опечатка (было: {printed})",
+                "correction_render_mismatch")
+        readings[span] = printed
+    return readings
+
+
+def poem_ornament(scope, indents):
+    links = list(scope.find(lambda e: e.has_class("mw-file-description")))
+    require(len(links) == 1 and links[0].tag == "a" and not links[0].text() and
+            unquote(links[0].attrs.get("href", "")) == "/wiki/Файл:Разделитель_01.svg", "invalid_poem_rule")
+    images = list(links[0].find(lambda e: True))
+    require(len(images) == 1 and not images[0].attrs.get("alt") and
+            is_ornament(images[0], "Разделитель_01.svg", 60, 50, 6), "invalid_poem_rule")
+    spaces = list(scope.find(lambda e: e.tag == "span" and e.attrs.get("style") == "margin-left:1.2em"))
+    require(len(spaces) == indents and all(e.children == ["\u200e"] for e in spaces), "invalid_poem_indent")
+    return {links[0], *spaces}
+
+
+def check_render(html, body, first, pages, rules, corrections, indents):
     scope = render_scope(html, lambda e: e.has_class("prp-pages-output"))
     markers = list(scope.find(lambda e: e.has_class("pagenumber")))
     require(len(markers) == len(pages), "render_page_order")
@@ -149,33 +243,49 @@ def check_render(html, body, first, pages, rules):
     separators = list(scope.find(lambda e: e.tag == "hr"))
     require(len(separators) == rules and all(e.has_class("hr-custom") for e in separators),
             "render_separator_mismatch")
+    ornament = poem_ornament(scope, indents) if indents is not None else set()
 
     def omit(node):
-        return (node.has_class("pagenumber") or
+        return (node in ornament or node.has_class("pagenumber") or
                 (node.tag == "style" and "data-mw-deduplicate" in node.attrs) or
                 (node.tag == "link" and node.attrs.get("rel") == "mw-deduplicated-inline-style"))
 
-    compare_render(scope, body, omit)
+    compare_render(scope, body, omit, readings=printed_readings(scope, corrections),
+                   extra_tags={"h4", "center", "big"} if ornament else ())
 
 
 def extract_fixed(root, index, pages, manifest, rendered):
-    first = fixed_range(root, index, manifest)
-    old, modern, caveats = [], [], []
+    first, article = fixed_range(root, index, manifest)
+    title = manifest["root"]["title"].rsplit("/", 1)[-1]
+    old, modern, caveats, corrections = [], [], [], []
+    indents = None
     for (raw, quality), pin in zip(pages, manifest["pages"], strict=True):
         require(quality in {3, 4} and re.match(rf'\s*<noinclude>\s*<pagequality\s+level="{quality}"', raw),
                 "proofread_level")
         if quality == 3:
             caveats.append({"pageid": pin["pageid"], "revid": pin["revid"], "reason": "proofread_level_3"})
         text = without_metadata(raw).strip()
+        if article:
+            old.append(text)
+            continue
+        if len(pages) == 1 and text.startswith("__NOEDITSECTION__"):
+            left, right, indents = numbered_poem(text, title)
+            old.append(left)
+            modern.append(right)
+            continue
         suffix = "{{bc/e}}" if text.endswith("{{bc/e}}") else ""
         left, right = variants(text.removesuffix(suffix).rstrip(), fixed=True)
         old.append(left + suffix)
         modern.append(right + suffix)
     # Parse both branches so ignored parameters cannot hide an unsupported
     # transclusion. Only the pre-reform reading is compared and published.
-    transcription(modern, modern=True)
-    body = transcription(old, modern=False)
-    check_render(rendered["text"], body, first, manifest["pages"], sum(s.count("{{---|") for s in old))
+    if article:
+        old = article_pages(old, title)
+    else:
+        transcription(modern, modern=True)
+    body = transcription(old, modern=False, corrections=corrections if article else None)
+    check_render(rendered["text"], body, first, manifest["pages"], sum(s.count("{{---|") for s in old),
+                 corrections, indents)
     return body, caveats
 
 

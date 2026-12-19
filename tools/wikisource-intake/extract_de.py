@@ -19,13 +19,41 @@ PAGE_REF = re.compile(r"\{\{SeitePR\|([1-9]\d*)\|([^|{}\[\]<>\n]+)(?:\|([\w-]+))
 BREAK = re.compile(r"\n[ \t]*\n[ \t]*\{\{PRZU\}\}\s*\Z")
 
 
+def bibliography(key, value):
+    if key in {"HERKUNFT", "AUFLAGE"}:
+        return value.replace("<br />", " ")
+    if key == "QUELLE":
+        return re.sub(r"^\{\{GBS\|([A-Za-z0-9_-]{12})\}\}", r"\1", value)
+    return value
+
+
+def grimm_footer(text, title, number):
+    # These links are rendered outside the transcription. A numbered comment
+    # must refer to this tale, and the displayed edition must match the target.
+    edition = re.compile(re.escape(title) + r" \((18\d\d)\)\|Ausgabe \1")
+    comment = re.compile(r"Kinder- und Haus-Märchen Band 3 \((18\d\d)\)/Anmerkungen#"
+                         + number + r"\|Kommentar \1")
+    while link := re.match(r"\{\{Andere Version\|([^{}\n]+)\}\}\s*", text):
+        require(link[1] == "---" or edition.fullmatch(link[1]) or comment.fullmatch(link[1]),
+                "invalid_edition_link")
+        text = text[link.end():]
+    return text
+
+
 def fixed_references(root, index, title):
     text = without_metadata(root).strip()
+    heading, number = title, None
     if text.startswith("{{Navigation2\n"):
         fields, text = header(text, "Navigation2", NAVIGATION)
         require(fields.get("KAPITEL") == title and fields.get("STATUS") == "fertig", "invalid_navigation")
     else:
-        fields, text = header(text, "Textdaten", TEXT_DATA)
+        fields, text = header(text, "Textdaten", TEXT_DATA, transform=bibliography)
+        if khm := re.match(r"\{\{KHM\|([^|{}\n]+)\}\}\s*", text):
+            number_field = re.fullmatch(r"seit \d{4}: KHM ([1-9]\d*)", fields.get("SONSTIGES", ""))
+            require(number_field and title == khm[1] + " (" + fields.get("ERSCHEINUNGSJAHR", "") + ")",
+                    "invalid_tale_identity")
+            number, title, text = number_field[1], khm[1], text[khm.end():]
+            heading = number + ".<br />" + title
         require(fields.get("TITEL") == title and fields.get("BEARBEITUNGSSTAND") == "fertig"
                 and index == "Index:" + fields.get("INDEXSEITE", ""), "invalid_textdata")
     require(fields.get("AUTOR"), "missing_author")
@@ -46,15 +74,19 @@ def fixed_references(root, index, title):
         footer, text = header(text, "Navigation2", {"VORIGER", "NÄCHSTER", "TOP"})
         require(footer.get("TOP") == "x" and all(footer.get(k) == fields.get(k)
                 for k in ("VORIGER", "NÄCHSTER")), "invalid_footer")
-    require(re.fullmatch(r"(?:\{\{SORTIERUNG:[^{}|\n]+\}\}\s*)?(?:\[\[Kategorie:[^\[\]{}|\n]+\]\]\s*)*",
-                         text), "unexpected_root_content")
-    return refs
+    if number:
+        text = grimm_footer(text, title, number)
+    require(re.fullmatch(r"(?:\{\{SORTIERUNG:[^{}|<>\n]+\}\}\s*)?"
+                         r"(?:\[\[(?:Kategorie|en|eo|es|ru|pt|fr):[^\[\]{}|<>\n]+\]\]\s*)*", text),
+            "unexpected_root_content")
+    return refs, heading
 
 
 def alignment(name, args, title):
     if name == "linecentersize":
         require(len(args) == 3 and args[:2] in (["120", "18"], ["100", "20"])
                 and args[2] == "'''" + title + ".'''", "invalid_heading")
+        return "\n\n" + title.replace("<br />", "\n") + ".\n\n"
     else:
         require(len(args) == 1 and args[0].strip() and not re.search(r"[=<>\n]", args[0]),
                 "invalid_alignment:" + name)
@@ -151,7 +183,7 @@ def check_render(html, body, printed, notes, rules):
 
 def extract_fixed(root, index, pages, manifest, rendered):
     title = manifest["root"]["title"]
-    refs = fixed_references(root, index, title)
+    refs, heading = fixed_references(root, index, title)
     titles = ["Seite:" + name.replace("_", " ") for _, name, _ in refs]
     require(titles == [p["title"] for p in manifest["pages"]], "reference_order")
     printed, notes, rules, pieces = [], [], [], []
@@ -167,7 +199,7 @@ def extract_fixed(root, index, pages, manifest, rendered):
         if boundary:
             require(i + 1 < len(refs), "terminal_przu")
             text = text[:boundary.start()]
-        pieces.append(fixed_page(text, title, printed, notes, rules))
+        pieces.append(fixed_page(text, heading, printed, notes, rules))
         if boundary:
             rules.append("przu")
         pieces.append("\n\n" if boundary else " ")

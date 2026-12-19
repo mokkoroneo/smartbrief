@@ -97,3 +97,44 @@ class FrenchExtractionTest(unittest.TestCase):
         for wrong in [pin("Livre:Livre_exemple", 20), pin("Livre:Livre_exemple", 2) | {"revid": 30}]:
             with self.subTest(index=wrong), self.assertRaisesRegex(Rejected, "revision_mismatch"):
                 self.fr(["Texte."], "<p>@1@Texte.</p>", changed_index=wrong)
+
+    def test_first_page_rule_and_validation_status(self):
+        text = "{{t2|Le titre}}\n{{séparateur|m=2em}}\nTexte."
+        html = '@1@<h2>Le titre</h2><hr style="clear:both;margin:2em auto ;width:8em;" /><p>Texte.</p>'
+        raw, _ = self.fr([text], html, root_before="{{TextQuality|Textes validés}}\n")
+        self.assertEqual(raw.decode(), "Le titre\n\n—\n\nTexte.\n")
+        with self.assertRaisesRegex(Rejected, "invalid_separator"):
+            self.fr([text], html.replace("2em", "3em"))
+        with self.assertRaisesRegex(Rejected, "unknown_template"):
+            self.fr([text.replace("2em", "3em")], html)
+        with self.assertRaisesRegex(Rejected, "unknown_root_template"):
+            self.fr([text], html, root_before="{{TextQuality|Textes validés|autre}}")
+        with self.assertRaisesRegex(Rejected, "unexpected_template_nesting"):
+            self.fr([text], html, root_before="{{TextQuality|{{TextQuality|100%}}Textes validés}}")
+
+    def test_drop_capital_and_royal_name_require_corresponding_render(self):
+        text = "{{Lettrine|C}}{{sc|omme}} {{roi|Louis|XIII}}."
+        html = ('@1@<p><span class="lettrine-lettre">C</span><span class="sc">omme</span> '
+                'Louis&#160;<span title="13">XIII</span>.</p>')
+        self.assertEqual(self.fr([text], html)[0].decode(), "Comme Louis\u00a0XIII.\n")
+        for changed in (html.replace("lettrine-lettre", "autre"), html.replace('"13"', '"14"')):
+            with self.subTest(changed=changed), self.assertRaises(Rejected):
+                self.fr([text], changed)
+        for bad in ("{{Lettrine|CC}}{{sc|omme}}", "{{Lettrine|{{sc|C}}}}{{sc|omme}}",
+                    "{{roi|Louis|XIII|2}}", "{{roi|Louis|XIV}}", "{{sc|{{roi|Louis|XIII}}}}"):
+            with self.subTest(bad=bad), self.assertRaises(Rejected):
+                self.fr([bad], html)
+
+    def test_sep4_is_only_a_verified_terminal_ornament(self):
+        text = "Fin.\n\n{{sep4}}"
+        html = ('@1@<p>Fin.</p><div class="skin-invert"><figure><span>'
+                '<img class="mw-file-element" width="100" height="7" alt="Séparateur" '
+                'src="//thumb.wikimedia.org/Sep4.svg/120px-Sep4.svg.png" /></span>'
+                '<figcaption></figcaption></figure></div>')
+        self.assertEqual(self.fr([text], html)[0], b"Fin.\n")
+        for changed in (html.replace("Sep4", "Photo"), html.replace("</figcaption>", "Note</figcaption>"),
+                        html.replace('width="100"', 'width="50"'), html + "<p>Après.</p>", "@1@<p>Fin.</p>"):
+            with self.subTest(changed=changed), self.assertRaisesRegex(Rejected, "invalid_sep4"):
+                self.fr([text], changed)
+        with self.assertRaisesRegex(Rejected, "unknown_template"):
+            self.fr([text.replace("sep4", "sep4|2")], html)
