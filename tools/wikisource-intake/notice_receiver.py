@@ -3,6 +3,7 @@
 from contextlib import closing
 from datetime import date
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,8 @@ from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Requ
 from daily_bridge import Server, handler_for, secret
 from daily_validation import clean_text, unique_object
 
+LOGGER = logging.getLogger(__name__)
+DISCORD_USER_AGENT = "DiscordBot (https://localhost, 1.0)"
 PATH = "/v1/wikisource/notice"
 REQUIRED = {"event", "slot_date", "idempotency_key", "candidate_id", "work_id", "stage", "state_code"}
 INTERVENTION_STAGES = {"failed", "translate_unknown", "index"}
@@ -84,7 +87,8 @@ class Discord:
         if "title" in payload:
             lines.extend([payload["title"], f'https://smartbrief.jp/book/{payload["work_id"]}'])
         body = json.dumps({"content": "\n".join(lines), "allowed_mentions": {"parse": []}}).encode("utf-8")
-        request = Request(self.url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+        headers = {"Content-Type": "application/json", "User-Agent": DISCORD_USER_AGENT}
+        request = Request(self.url, data=body, headers=headers, method="POST")
         try:
             with self.opener.open(request, timeout=10) as response:
                 # Only the status is needed. Never read the response body.
@@ -93,12 +97,32 @@ class Discord:
             with closing(error):
                 status = error.code
         except URLError as error:
-            if isinstance(error.reason, (socket.gaierror, ConnectionRefusedError, ssl.SSLCertVerificationError)):
+            reason = error.reason
+            if isinstance(reason, socket.gaierror):
+                category = "dns"
+            elif isinstance(reason, ConnectionRefusedError):
+                category = "connection_refused"
+            elif isinstance(reason, ssl.SSLCertVerificationError):
+                category = "tls_verification"
+            elif isinstance(reason, TimeoutError):
+                category = "timeout"
+            else:
+                category = "transport_unknown"
+            LOGGER.warning("discord_delivery_failed http_status=none category=%s", category)
+            if category in {"dns", "connection_refused", "tls_verification"}:
                 raise DeliveryRejected() from None
             raise RuntimeError("uncertain Discord result") from None
+        except TimeoutError:
+            LOGGER.warning("discord_delivery_failed http_status=none category=timeout")
+            raise
+        except Exception:
+            LOGGER.warning("discord_delivery_failed http_status=none category=transport_unknown")
+            raise
         if status in {400, 401, 403, 404, 429}:
+            LOGGER.warning("discord_delivery_failed http_status=%d category=http_rejected", status)
             raise DeliveryRejected()
         if status != 200:
+            LOGGER.warning("discord_delivery_failed http_status=%d category=http_unexpected", status)
             raise RuntimeError("uncertain Discord result")
 
 
